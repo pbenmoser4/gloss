@@ -3,6 +3,8 @@
 A lightweight, locally-run web UI for **reading** markdown files and attaching
 **comments** that are stored to an adjacent JSON file LLMs can easily find.
 
+![gloss — read-only markdown review with anchored comments and a notes pad](docs/preview.svg)
+
 The intended loop: an LLM proposes something in a `.md` → you read it here and
 leave anchored comments → the LLM reads the comments JSON and revises → repeat.
 
@@ -140,3 +142,7 @@ committed `.mcp.json` for a shared repo · `--scope local` = current project onl
 
 Tool input: `{ "path": "/abs/file.md", "timeoutMs"?: number }`
 (omit `timeoutMs` to wait indefinitely).
+
+## License
+
+[MIT](LICENSE) © Percival Moser

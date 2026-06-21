@@ -2,6 +2,7 @@
   "name": "gloss",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Lightweight, locally-run web UI for reading .md files and attaching comments to an adjacent JSON file that LLMs can find.",
   "bin": {

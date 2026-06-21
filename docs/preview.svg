@@ -1,0 +1,83 @@
+<svg width="1000" height="600" viewBox="0 0 1000 600" fill="none" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <filter id="card" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="3" stdDeviation="8" flood-color="#101828" flood-opacity="0.10"/>
+    </filter>
+    <linearGradient id="avatar" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4f7cff"/>
+      <stop offset="1" stop-color="#2563eb"/>
+    </linearGradient>
+  </defs>
+
+  <!-- page -->
+  <rect width="1000" height="600" fill="#faf9f6"/>
+
+  <!-- top bar -->
+  <rect x="0" y="0" width="1000" height="52" fill="#ffffff"/>
+  <line x1="0" y1="52" x2="1000" y2="52" stroke="#e7e4dd"/>
+  <rect x="16" y="13" width="26" height="26" rx="7" fill="#ffffff" stroke="#e7e4dd"/>
+  <text x="24" y="31" font-size="15" fill="#6b7280">←</text>
+  <text x="56" y="32" font-size="15" font-weight="600" fill="#1f2328">welcome.md</text>
+  <rect x="846" y="12" width="138" height="28" rx="8" fill="#2563eb"/>
+  <text x="915" y="31" font-size="13" font-weight="600" fill="#ffffff" text-anchor="middle">Done reviewing</text>
+
+  <!-- document card -->
+  <g filter="url(#card)">
+    <rect x="28" y="80" width="600" height="496" rx="14" fill="#ffffff" stroke="#e7e4dd"/>
+  </g>
+  <text x="72" y="142" font-size="27" font-weight="700" fill="#1f2328">Welcome to gloss 👋</text>
+
+  <!-- body text (skeleton bars) -->
+  <rect x="72" y="172" width="500" height="11" rx="5.5" fill="#e9e7e1"/>
+  <rect x="72" y="194" width="470" height="11" rx="5.5" fill="#e9e7e1"/>
+  <!-- highlighted line -->
+  <rect x="72" y="214" width="250" height="20" rx="5" fill="#ffe27a" opacity="0.7"/>
+  <rect x="80" y="219" width="232" height="11" rx="5.5" fill="#c9a23a"/>
+  <rect x="330" y="216" width="200" height="11" rx="5.5" fill="#e9e7e1"/>
+
+  <text x="72" y="276" font-size="17" font-weight="700" fill="#1f2328">Comment on anything — even code</text>
+  <!-- code block -->
+  <rect x="72" y="292" width="512" height="92" rx="10" fill="#f6f4ee" stroke="#f0eee8"/>
+  <rect x="92" y="312" width="220" height="9" rx="4.5" fill="#cdc9bf"/>
+  <rect x="112" y="332" width="260" height="9" rx="4.5" fill="#cdc9bf"/>
+  <rect x="92" y="352" width="60" height="9" rx="4.5" fill="#cdc9bf"/>
+
+  <rect x="72" y="410" width="490" height="11" rx="5.5" fill="#e9e7e1"/>
+  <rect x="72" y="432" width="430" height="11" rx="5.5" fill="#e9e7e1"/>
+
+  <!-- caret -->
+  <rect x="506" y="429" width="2" height="16" fill="#2563eb"/>
+
+  <!-- connector from highlight to comment card -->
+  <path d="M324 224 C 470 224, 540 196, 656 196" stroke="#e2c878" stroke-width="1.5" stroke-dasharray="3 4" fill="none"/>
+
+  <!-- right panel: tabs -->
+  <text x="656" y="100" font-size="14" font-weight="600" fill="#2563eb">Comments</text>
+  <rect x="656" y="108" width="74" height="2" fill="#2563eb"/>
+  <text x="748" y="100" font-size="14" font-weight="600" fill="#9ca3af">Notes</text>
+  <text x="940" y="100" font-size="11" fill="#9ca3af">⌘⇧.</text>
+
+  <!-- comment card -->
+  <g filter="url(#card)">
+    <rect x="656" y="146" width="316" height="118" rx="12" fill="#ffffff" stroke="#2563eb"/>
+  </g>
+  <circle cx="684" cy="176" r="12" fill="url(#avatar)"/>
+  <text x="684" y="180" font-size="11" font-weight="700" fill="#ffffff" text-anchor="middle">Y</text>
+  <text x="704" y="180" font-size="13" font-weight="600" fill="#1f2328">You</text>
+  <text x="734" y="180" font-size="11" fill="#9ca3af">just now</text>
+  <!-- quote -->
+  <rect x="676" y="196" width="3" height="22" rx="1.5" fill="#ff9f1c"/>
+  <text x="688" y="205" font-size="11.5" fill="#6b7280">“try highlighting this sentence”</text>
+  <!-- body -->
+  <text x="676" y="240" font-size="13" fill="#1f2328">Love this — tighten the intro a touch?</text>
+
+  <!-- second (collapsed) comment card -->
+  <g filter="url(#card)">
+    <rect x="656" y="280" width="316" height="64" rx="12" fill="#ffffff" stroke="#e7e4dd"/>
+  </g>
+  <circle cx="684" cy="308" r="12" fill="url(#avatar)"/>
+  <text x="684" y="312" font-size="11" font-weight="700" fill="#ffffff" text-anchor="middle">Y</text>
+  <text x="704" y="312" font-size="13" font-weight="600" fill="#1f2328">You</text>
+  <text x="734" y="312" font-size="11" fill="#9ca3af">just now</text>
+  <text x="676" y="332" font-size="13" fill="#1f2328">Make this a “goodbye” function?</text>
+</svg>

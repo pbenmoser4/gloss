@@ -1,18 +1,6 @@
 {
   "version": 1,
-  "file": "/Users/percivalmoser/dev/projects/gloss/samples/welcome.md",
-  "notes": "These are the notes that I'm taking for this markdown file.",
-  "comments": [
-    {
-      "id": "f7a28cda-5862-467d-930e-83240a32323a",
-      "anchor": {
-        "start": 582,
-        "end": 633
-      },
-      "quote": "function greet(name) {\n  return `Hello, ${name}!`\n}",
-      "body": "Convert this to a \"goodbye\" function",
-      "resolved": true,
-      "createdAt": "2026-06-19T01:47:20.858Z"
-    }
-  ]
+  "file": "samples/welcome.md",
+  "notes": "",
+  "comments": []
 }

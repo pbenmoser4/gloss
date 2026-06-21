@@ -43,6 +43,16 @@ link it onto your `PATH` once:
 npm link        # makes `gls` available globally, symlinked to this repo
 ```
 
+**New to gloss? Take the interactive tour:**
+
+```bash
+gls review samples/welcome.md
+```
+
+`samples/welcome.md` is a live walkthrough — it teaches you commenting, keyboard
+navigation, the notes pad, pop-out notes, and the review loop by having you try
+each one right in the UI.
+
 Launch on a folder (defaults to the current directory):
 
 ```bash

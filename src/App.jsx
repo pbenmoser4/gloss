@@ -1,0 +1,556 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { tinykeys } from 'tinykeys'
+import { config } from './config'
+import { copyStylesTo, createSilentAudio, pipSupported } from './pip'
+import {
+  applyHighlights,
+  getSelectionOffsets,
+  offsetFromPoint,
+  rangeFromOffsets,
+  scrollToOffset,
+  selectionRect,
+} from './anchoring'
+import { fetchComments, fetchFile, fetchList, markDone, saveComments } from './api'
+import CommentGutter from './components/CommentGutter'
+import NotesEditor from './components/NotesEditor'
+import SelectionToolbar from './components/SelectionToolbar'
+import FilePicker from './components/FilePicker'
+
+const getParam = (k) => new URL(window.location.href).searchParams.get(k)
+
+function setPathParam(p) {
+  const url = new URL(window.location.href)
+  url.searchParams.set('path', p)
+  window.history.pushState({}, '', url)
+}
+
+export default function App() {
+  const [filePath, setFilePath] = useState(getParam('path'))
+  const [listing, setListing] = useState(null) // { root, files } when no file chosen
+  const [content, setContent] = useState('')
+  const [comments, setComments] = useState([])
+  const [notes, setNotes] = useState('')
+  const [tab, setTab] = useState('comments') // 'comments' | 'notes'
+  const [saving, setSaving] = useState(false)
+  const [poppedOut, setPoppedOut] = useState(false) // notes editor is in a PiP window
+  const [notesKey, setNotesKey] = useState(0) // bump to remount the main editor
+  const [draft, setDraft] = useState(null)
+  const [activeId, setActiveId] = useState(null)
+  const [hoveredId, setHoveredId] = useState(null)
+  const [selection, setSelection] = useState(null) // { start, end, quote, rect }
+  const [showResolved, setShowResolved] = useState(false)
+  const [toast, setToast] = useState(null)
+  const [error, setError] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [finished, setFinished] = useState(false)
+  const docRef = useRef(null)
+
+  // Refs mirror the latest comments/notes so saves never use a stale closure.
+  const commentsRef = useRef(comments)
+  commentsRef.current = comments
+  const notesRef = useRef(notes)
+  notesRef.current = notes
+  const notesTimer = useRef(null)
+  // Where the caret should land after a comment composer closes (the anchor of
+  // the text being commented on), so saving doesn't dump the caret at the top.
+  const pendingCaret = useRef(null)
+  // The "pop out notes" picture-in-picture window + its React root.
+  const pipWindowRef = useRef(null)
+  const pipRootRef = useRef(null)
+  // Auto-pop (Spotify-style): silent audio + media session.
+  const audioRef = useRef(null)
+  const autoPipArmed = useRef(false)
+  const popOutRef = useRef(null) // always points at the latest popOutNotes
+
+  const flash = (msg) => {
+    setToast(msg)
+    setTimeout(() => setToast(null), 1800)
+  }
+
+  // Keep the chosen file in sync with browser back/forward.
+  useEffect(() => {
+    const onPop = () => setFilePath(getParam('path'))
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
+  // Liveness channel: hold an SSE connection open for the life of the tab. When
+  // the tab closes the socket drops, and the server (in MCP mode) treats that as
+  // an end-of-review signal — same as clicking "Done". A reload reconnects fast
+  // enough to fall inside the server's grace window, so it won't shut down.
+  useEffect(() => {
+    const es = new EventSource('/api/alive')
+    return () => es.close()
+  }, [])
+
+  // Load: either a specific file, or the folder listing for the picker.
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setError(null)
+    if (!filePath) {
+      fetchList()
+        .then((l) => !cancelled && setListing(l))
+        .catch((e) => !cancelled && setError(String(e.message || e)))
+        .finally(() => !cancelled && setLoading(false))
+      return () => (cancelled = true)
+    }
+    Promise.all([fetchFile(filePath), fetchComments(filePath)])
+      .then(([f, c]) => {
+        if (cancelled) return
+        setContent(f.content)
+        setComments(c.comments || [])
+        setNotes(c.notes || '')
+      })
+      .catch((e) => !cancelled && setError(String(e.message || e)))
+      .finally(() => !cancelled && setLoading(false))
+    return () => (cancelled = true)
+  }, [filePath])
+
+  // Repaint highlights whenever comments, content, draft, or emphasis change.
+  useEffect(() => {
+    applyHighlights(docRef.current, comments, [activeId, hoveredId], draft)
+  }, [comments, content, activeId, hoveredId, draft])
+
+  // Make the read-only doc behave like a text editor: contentEditable gives a
+  // real caret (arrow / ⌥arrow / ⌘arrow nav + Shift selection, all native), and
+  // we cancel every edit at the beforeinput layer so nothing can be changed.
+  useEffect(() => {
+    const el = docRef.current
+    if (!el) return
+    const blockEdit = (e) => e.preventDefault()
+    el.addEventListener('beforeinput', blockEdit)
+    return () => el.removeEventListener('beforeinput', blockEdit)
+  }, [content])
+
+  const focusDoc = useCallback(() => docRef.current?.focus({ preventScroll: true }), [])
+
+  // Keep keyboard focus on the doc while reading (so arrows drive the caret, not
+  // the page scroll). Refocus when returning to the Comments tab or loading a
+  // file, and — after a comment composer closes — restore the caret to the text
+  // that was commented on rather than letting it snap to the top.
+  useEffect(() => {
+    if (tab !== 'comments' || draft || !content) return
+    focusDoc()
+    const caret = pendingCaret.current
+    if (!caret) return
+    pendingCaret.current = null
+    const range = rangeFromOffsets(docRef.current, caret.start, caret.end)
+    if (!range) return
+    range.collapse(false) // place the caret at the end of the commented span
+    const sel = window.getSelection()
+    sel.removeAllRanges()
+    sel.addRange(range)
+  }, [tab, content, draft, focusDoc])
+
+  // Track text selection inside the doc to surface the floating "Comment" pill.
+  useEffect(() => {
+    if (!filePath) return
+    const onSelectionChange = () => {
+      const offsets = getSelectionOffsets(docRef.current)
+      const rect = selectionRect()
+      if (offsets && rect) setSelection({ ...offsets, rect })
+      else setSelection(null)
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => document.removeEventListener('selectionchange', onSelectionChange)
+  }, [filePath])
+
+  const startComment = useCallback((sel) => {
+    const s = sel || getSelectionOffsets(docRef.current)
+    if (!s) return flash('Select some text first')
+    setTab('comments')
+    pendingCaret.current = { start: s.start, end: s.end } // restore here on close
+    setDraft({ start: s.start, end: s.end, quote: s.quote })
+    setSelection(null)
+    setActiveId(null)
+    window.getSelection()?.removeAllRanges()
+  }, [])
+
+  // Global hotkeys: comment on selection, and toggle the right panel.
+  useEffect(() => {
+    if (!filePath) return
+    const unsub = tinykeys(window, {
+      [config.commentHotkey]: (e) => {
+        e.preventDefault()
+        startComment()
+      },
+      [config.switchPanelHotkey]: (e) => {
+        e.preventDefault()
+        setTab((t) => (t === 'comments' ? 'notes' : 'comments'))
+      },
+    })
+    return () => unsub()
+  }, [filePath, startComment])
+
+  // Write the whole sibling document (comments + notes) in one shot.
+  const writeDoc = (over = {}) => {
+    const payload = {
+      version: 1,
+      file: filePath,
+      notes: over.notes !== undefined ? over.notes : notesRef.current,
+      comments: over.comments !== undefined ? over.comments : commentsRef.current,
+    }
+    return saveComments(filePath, payload).catch((e) => flash('Save failed: ' + e.message))
+  }
+
+  const persist = (next) => {
+    setComments(next)
+    return writeDoc({ comments: next })
+  }
+
+  const saveDraft = (body) => {
+    const comment = {
+      id: crypto.randomUUID(),
+      anchor: { start: draft.start, end: draft.end },
+      quote: draft.quote,
+      body,
+      resolved: false,
+      createdAt: new Date().toISOString(),
+    }
+    setDraft(null)
+    setActiveId(comment.id)
+    persist([...comments, comment])
+  }
+
+  // Notes autosave (debounced) — coalesces keystrokes into one write.
+  const onNotesChange = (md) => {
+    setNotes(md)
+    setSaving(true)
+    clearTimeout(notesTimer.current)
+    notesTimer.current = setTimeout(() => {
+      writeDoc({ notes: md }).finally(() => setSaving(false))
+    }, 600)
+  }
+
+  // Tear down the pop-out notes window and bring the editor back inline.
+  const closePip = useCallback(() => {
+    const root = pipRootRef.current
+    pipRootRef.current = null
+    pipWindowRef.current = null
+    setPoppedOut(false)
+    setNotesKey((k) => k + 1) // remount the inline editor with the latest notes
+    if (root) setTimeout(() => root.unmount(), 0) // unmount outside the event
+  }, [])
+
+  // Pop the notes editor into a floating, always-on-top window (PiP) so you can
+  // keep taking notes while you follow links in other tabs/apps. Requires a user
+  // gesture, so it's wired to a button — once open, it survives tab switches.
+  const popOutNotes = async () => {
+    if (!pipSupported || pipWindowRef.current) return
+    setTab('notes')
+    try {
+      const pip = await window.documentPictureInPicture.requestWindow({ width: 420, height: 520 })
+      pipWindowRef.current = pip
+      copyStylesTo(pip.document)
+      pip.document.title = 'gloss · notes'
+      const mount = pip.document.createElement('div')
+      mount.className = 'pip-root'
+      pip.document.body.appendChild(mount)
+      const root = createRoot(mount)
+      pipRootRef.current = root
+      // Separate React root rooted in the PiP document → events work natively.
+      root.render(<NotesEditor value={notesRef.current} onChange={onNotesChange} active />)
+      setPoppedOut(true)
+      pip.addEventListener('pagehide', closePip, { once: true })
+    } catch {
+      pipWindowRef.current = null // user denied / no gesture — stay inline
+    }
+  }
+
+  popOutRef.current = popOutNotes
+
+  // Arm Spotify-style auto-pop: a silent looping audio gives the page an active
+  // media session, so the browser auto-fires `enterpictureinpicture` when you
+  // switch away from the tab — we use it to pop the notes window out on its own.
+  // Audio playback needs a user gesture, so we arm on the first interaction.
+  useEffect(() => {
+    if (!filePath || !pipSupported) return
+    const arm = () => {
+      if (autoPipArmed.current) return
+      const audio = createSilentAudio()
+      audio
+        .play()
+        .then(() => {
+          autoPipArmed.current = true
+          audioRef.current = audio
+          try {
+            const ms = navigator.mediaSession
+            ms.metadata = new window.MediaMetadata({ title: 'gloss notes', artist: 'gloss' })
+            ms.playbackState = 'playing'
+            ms.setActionHandler('play', () => {})
+            ms.setActionHandler('pause', () => {})
+            // The browser fires this when it auto-PiPs on tab-switch.
+            ms.setActionHandler('enterpictureinpicture', () => popOutRef.current?.())
+          } catch {
+            /* media session / action unsupported — manual button still works */
+          }
+          window.removeEventListener('pointerdown', arm)
+          window.removeEventListener('keydown', arm)
+        })
+        .catch(() => {
+          /* no gesture yet — keep listening */
+        })
+    }
+    window.addEventListener('pointerdown', arm)
+    window.addEventListener('keydown', arm)
+    return () => {
+      window.removeEventListener('pointerdown', arm)
+      window.removeEventListener('keydown', arm)
+    }
+  }, [filePath])
+
+  // When you come back to the gloss tab, fold the floating notes back inline.
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState === 'visible') pipWindowRef.current?.close()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [])
+
+  // Tear everything down on tab/browser close or unmount: close the PiP window,
+  // stop the silent audio, and drop the media-session handler.
+  useEffect(() => {
+    const teardown = () => {
+      pipWindowRef.current?.close()
+      const a = audioRef.current
+      if (a) {
+        a.pause()
+        a.removeAttribute('src')
+        a.load()
+      }
+      try {
+        navigator.mediaSession?.setActionHandler('enterpictureinpicture', null)
+        if (navigator.mediaSession) navigator.mediaSession.playbackState = 'none'
+      } catch {
+        /* ignore */
+      }
+    }
+    window.addEventListener('pagehide', teardown)
+    return () => {
+      window.removeEventListener('pagehide', teardown)
+      teardown()
+    }
+  }, [])
+
+  const activateComment = (c) => {
+    setTab('comments')
+    setActiveId(c.id)
+    scrollToOffset(docRef.current, c.anchor.start, c.anchor.end)
+  }
+  const resolveComment = (c) =>
+    persist(comments.map((x) => (x.id === c.id ? { ...x, resolved: !x.resolved } : x)))
+  const deleteComment = (c) => persist(comments.filter((x) => x.id !== c.id))
+
+  // Click on highlighted text → activate that comment (like Google Docs).
+  const onDocClick = (e) => {
+    // The doc is contentEditable (for caret nav), which swallows link clicks —
+    // restore them by opening in a NEW tab. (Same-tab nav would drop the
+    // liveness connection and end the review.) In-page (#) anchors fall through.
+    const link = e.target.closest?.('a')
+    if (link) {
+      const href = link.getAttribute('href') || ''
+      if (href && !href.startsWith('#')) {
+        e.preventDefault()
+        window.open(link.href, '_blank', 'noopener,noreferrer')
+      }
+      return
+    }
+    if (!window.getSelection()?.isCollapsed) return // a drag-selection, not a click
+    const off = offsetFromPoint(docRef.current, e.clientX, e.clientY)
+    if (off == null) return
+    const hit = comments
+      .filter((c) => !c.resolved && off >= c.anchor.start && off < c.anchor.end)
+      .sort((a, b) => a.anchor.end - a.anchor.start - (b.anchor.end - b.anchor.start))[0]
+    if (hit) activateComment(hit)
+  }
+
+  const openFile = (p) => {
+    pipWindowRef.current?.close()
+    setPathParam(p)
+    setFilePath(p)
+    setComments([])
+    setNotes('')
+    setActiveId(null)
+    setDraft(null)
+    setTab('comments')
+  }
+
+  const done = async () => {
+    pipWindowRef.current?.close()
+    audioRef.current?.pause()
+    // Flush any pending notes edit before we tear down.
+    clearTimeout(notesTimer.current)
+    try {
+      await writeDoc()
+      await markDone(filePath)
+    } catch {
+      /* the MCP server may already be tearing down; proceed to the end screen */
+    }
+    setFinished(true)
+    setTimeout(() => window.close(), 150) // best-effort; no-op for non-script tabs
+  }
+
+  if (finished) {
+    const open = comments.filter((c) => !c.resolved).length
+    return (
+      <div className="finished">
+        <div className="finished-card">
+          <div className="finished-check">✓</div>
+          <h1>Review complete</h1>
+          <p>
+            {open === 0
+              ? 'No open comments — your feedback was saved.'
+              : `${open} comment${open === 1 ? '' : 's'} saved.`}
+          </p>
+          <p className="finished-hint">You can close this tab and return to your terminal.</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (loading) return <div className="status">Loading…</div>
+  if (error) return <div className="status error">{error}</div>
+
+  // No file chosen → folder picker (CLI launched on a directory).
+  if (!filePath) {
+    return <FilePicker root={listing?.root} files={listing?.files || []} onPick={openFile} />
+  }
+
+  const openCount = comments.filter((c) => !c.resolved).length
+  const resolvedCount = comments.length - openCount
+
+  return (
+    <div className="layout">
+      <header className="topbar">
+        <button className="back" onClick={() => openFile('')} title="Back to file list">
+          ←
+        </button>
+        <span className="filename" title={filePath}>
+          {filePath.split('/').pop()}
+        </span>
+        <div className="topbar-spacer" />
+        {tab === 'comments' && resolvedCount > 0 && (
+          <button
+            className="ghost"
+            onClick={() => setShowResolved((v) => !v)}
+            title="Toggle resolved comments"
+          >
+            {showResolved ? 'Hide' : 'Show'} resolved ({resolvedCount})
+          </button>
+        )}
+        <button className="primary" onClick={done}>
+          Done reviewing
+        </button>
+      </header>
+
+      <main className="canvas">
+        <article
+          className="doc"
+          ref={docRef}
+          contentEditable
+          suppressContentEditableWarning
+          spellCheck={false}
+          role="textbox"
+          aria-readonly="true"
+          aria-label="Document (read-only) — arrow keys to navigate, ⇧ to select"
+          onClick={onDocClick}
+          onPaste={(e) => e.preventDefault()}
+          onCut={(e) => e.preventDefault()}
+          onDrop={(e) => e.preventDefault()}
+          onDragStart={(e) => e.preventDefault()}
+        >
+          <Markdown remarkPlugins={[remarkGfm]}>{content}</Markdown>
+        </article>
+
+        <div className="panel">
+          <div className="panel-tabs" role="tablist">
+            <button
+              role="tab"
+              className={`panel-tab${tab === 'comments' ? ' active' : ''}`}
+              onClick={() => setTab('comments')}
+            >
+              Comments{openCount > 0 && <span className="tab-count">{openCount}</span>}
+            </button>
+            <button
+              role="tab"
+              className={`panel-tab${tab === 'notes' ? ' active' : ''}`}
+              onClick={() => setTab('notes')}
+            >
+              Notes
+            </button>
+            <span className="panel-tabs-spacer" />
+            {tab === 'notes' && (
+              <span className="save-state">{saving ? 'Saving…' : 'Saved'}</span>
+            )}
+            {tab === 'notes' && pipSupported && !poppedOut && (
+              <button
+                className="pip-btn"
+                title="Pop notes into a floating window (stays on top across tabs)"
+                onClick={popOutNotes}
+              >
+                ⇱
+              </button>
+            )}
+            <kbd className="switch-hint" title="Toggle Comments / Notes">
+              ⌘⇧.
+            </kbd>
+          </div>
+
+          {tab === 'comments' &&
+            (comments.length === 0 && !draft ? (
+              <div className="gutter-empty">
+                <p className="empty-title">No comments yet</p>
+                <p className="empty-sub">
+                  Select any text, then click <strong>Comment</strong> or press <kbd>⌘⇧M</kbd>.
+                </p>
+              </div>
+            ) : (
+              <CommentGutter
+                docRef={docRef}
+                comments={comments}
+                draft={draft}
+                activeId={activeId}
+                hoveredId={hoveredId}
+                showResolved={showResolved}
+                contentVersion={content}
+                onActivate={activateComment}
+                onHover={setHoveredId}
+                onResolve={resolveComment}
+                onDelete={deleteComment}
+                onSaveDraft={saveDraft}
+                onCancelDraft={() => setDraft(null)}
+              />
+            ))}
+
+          <div className="notes-host" style={{ display: tab === 'notes' ? 'block' : 'none' }}>
+            {poppedOut ? (
+              <div className="notes-poppedout">
+                <p>Notes are open in a floating window ↗</p>
+                <button className="ghost" onClick={() => pipWindowRef.current?.close()}>
+                  Bring back
+                </button>
+              </div>
+            ) : (
+              <NotesEditor
+                key={`${filePath}:${notesKey}`}
+                value={notes}
+                onChange={onNotesChange}
+                active={tab === 'notes'}
+              />
+            )}
+          </div>
+        </div>
+      </main>
+
+      {selection && !draft && tab === 'comments' && (
+        <SelectionToolbar rect={selection.rect} onComment={() => startComment(selection)} />
+      )}
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  )
+}

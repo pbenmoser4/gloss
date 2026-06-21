@@ -1,0 +1,132 @@
+# gloss
+
+A lightweight, locally-run web UI for **reading** markdown files and attaching
+**comments** that are stored to an adjacent JSON file LLMs can easily find.
+
+The intended loop: an LLM proposes something in a `.md` → you read it here and
+leave anchored comments → the LLM reads the comments JSON and revises → repeat.
+
+- **Read-only** rendering (GitHub-flavored markdown). The text never changes, so
+  comment anchors never drift.
+- **Text-offset anchoring** — comments pin to exact character ranges in the
+  rendered text, plus the literal quoted text as a convenience.
+- **Keyboard-first** — the document carries a real text caret even though it's
+  read-only: arrow keys navigate, `⌥`/`⌘`+arrows jump by word/line, and `⇧`
+  selects (e.g. `⇧⌥→` selects a word). Press `⌘⇧M` to comment on the selection,
+  `⌘↵` to save, `Esc` to cancel. The hotkeys are configurable in `src/config.js`.
+- **Freeform notes** — a side-by-side scratchpad for notes about the file that
+  aren't tied to any comment. Markdown shortcuts format as you type
+  (`**bold**`, `_italic_`, `` `code` ``, `- ` / `1. ` lists, ```` ``` ````
+  blocks); no toolbar, no chrome. Toggle the right panel between **Comments**
+  and **Notes** with `⌘⇧.`. Notes are stored as markdown in the same
+  `*.comments.json` file (see below). On Chromium browsers (Chrome/Brave; not
+  Arc) the notes can **pop out** into a floating, always-on-top window (Document
+  Picture-in-Picture) — manually via the `⇱` button, or **automatically when you
+  switch away from the tab** (Spotify-style, via a silent media session) — so you
+  can keep jotting while you chase links elsewhere. It folds back inline when you
+  return, and tears down on close.
+- **CLI** — launch on any folder; every `.md` under it is browsable.
+
+## Install
+
+```bash
+cd gloss
+npm install
+```
+
+## Use
+
+The command is **`gls`** (with `gloss` kept as an alias). After `npm install`,
+link it onto your `PATH` once:
+
+```bash
+npm link        # makes `gls` available globally, symlinked to this repo
+```
+
+Launch on a folder (defaults to the current directory):
+
+```bash
+gls ./docs                # or: npm start -- ./docs
+```
+
+This opens a browser with a list of every `.md` file under `./docs`. Click one
+to read and comment. Flags: `--port N`, `--no-open`.
+
+### `gls review` — blocking single-file review
+
+The CLI twin of the MCP tool (below): open one file, **block** until you click
+**Done reviewing** (or close the tab), then print the gathered comments + notes.
+
+```bash
+gls review ./proposal.md            # human-readable summary
+gls review ./proposal.md --json     # machine-readable, clean JSON on stdout
+```
+
+The `--json` form prints the same result shape the MCP tool returns, so any
+script, agent, or CI step that can run a shell command gets the same blocking
+review loop — no MCP client required. Flags: `--json`, `--no-open`,
+`--timeout MS`. Progress (the URL) goes to stderr so stdout stays pure JSON.
+
+To open a specific file directly:
+
+```
+http://localhost:5173/?path=/absolute/path/to/file.md
+```
+
+Or just run `npm run dev` and pass `?path=...` yourself.
+
+## The comments file (LLM-facing contract)
+
+Comments for `notes.md` are written to `notes.comments.json` in the same folder:
+
+```json
+{
+  "version": 1,
+  "file": "/abs/path/to/notes.md",
+  "notes": "## freeform notes\n\nmarkdown the reviewer typed, not tied to a comment",
+  "comments": [
+    {
+      "id": "0b3c…",
+      "anchor": { "start": 142, "end": 168 },
+      "quote": "the exact text that was highlighted",
+      "body": "the user's comment",
+      "resolved": false,
+      "createdAt": "2026-06-15T12:00:00.000Z"
+    }
+  ]
+}
+```
+
+`anchor.start`/`end` are character offsets into the rendered plain text;
+`quote` is the literal highlighted text. An LLM can grep `*.comments.json`,
+read each `quote` + `body`, and revise the source `.md` accordingly. The
+optional `notes` field holds freeform markdown the reviewer wrote in the Notes
+panel — general feedback that isn't anchored to a specific passage.
+
+## MCP server (LLM-driven review)
+
+An MCP server exposes a single tool, `review_markdown`, so an LLM can request
+human review of a `.md` file it wrote, then read the comments back. It's the same
+blocking flow as `gls review` (the shared core lives in `lib/review.js`) — use
+MCP for an in-loop agent that awaits the result as a tool call, and the CLI for
+humans, scripts, or shell-only agents. The tool:
+
+1. spins up the gloss UI scoped to the file's folder,
+2. opens the file in your browser,
+3. **blocks** until you click **Done reviewing** (or simply close the browser
+   tab — that ends the session too),
+4. returns your comments inline (`quote` + `body`) plus any freeform `notes`
+   and the comments-file path,
+5. spins the UI back down.
+
+Register it once, globally (available in every project):
+
+```bash
+claude mcp add --scope user gloss -- node /Users/percivalmoser/dev/projects/gloss/mcp/server.js
+```
+
+Scopes: `--scope user` = all projects (recommended) · `--scope project` =
+committed `.mcp.json` for a shared repo · `--scope local` = current project only.
+
+Tool input: `{ "path": "/abs/file.md", "timeoutMs"?: number }`
+(omit `timeoutMs` to wait indefinitely).

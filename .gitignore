@@ -1,0 +1,16 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+
+# local Claude config (permissions, etc.)
+.claude/settings.local.json
+
+# runtime sentinel dropped during a review
+.gloss-done
+**/.gloss-done
+
+# misc
+.DS_Store
+*.log

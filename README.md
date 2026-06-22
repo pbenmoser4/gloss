@@ -33,17 +33,18 @@ leave anchored comments → the LLM reads the comments JSON and revises → repe
 
 ```bash
 cd gloss
-npm install
+npm install && npm run setup
 ```
+
+`npm run setup` is idempotent and does everything in one go: links the **`gls`**
+command onto your `PATH`, registers the MCP server (`claude mcp add`, user
+scope), and installs the **Stop hook** that keeps live-edit turns looping. It
+reports exactly what it changed. (Run it again any time; it won't duplicate.)
 
 ## Use
 
-The command is **`gls`** (with `gloss` kept as an alias). After `npm install`,
-link it onto your `PATH` once:
-
-```bash
-npm link        # makes `gls` available globally, symlinked to this repo
-```
+The command is **`gls`** (with `gloss` kept as an alias). If you skipped
+`npm run setup`, link it onto your `PATH` once with `npm link`.
 
 **New to gloss? Take the interactive tour:**
 

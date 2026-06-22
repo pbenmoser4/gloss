@@ -12,6 +12,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "setup": "node bin/gloss.js setup",
     "start": "node bin/gloss.js",
     "mcp": "node mcp/server.js",
     "build": "vite build",

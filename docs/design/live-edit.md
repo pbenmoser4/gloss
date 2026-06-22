@@ -83,8 +83,9 @@ The loop's weak point is "will the agent reliably re-enter `review_markdown`?" W
 make that deterministic with hooks in `settings.json`, not instructions in a
 prompt / CLAUDE.md.
 
-- **`Stop` hook — the loop guarantee.** On each turn end, the hook reads a gloss
-  session-state file. If a live review is open with queued criticals, it returns
+- **`Stop` hook — the loop guarantee.** On each turn end, the hook scans
+  `~/.gloss/sessions/*.json` and matches one to its own Claude session by `cwd`.
+  If that session is open with queued criticals, it returns
   `{"decision":"block","reason":"gloss live-review open — call review_markdown to
   continue"}`, deterministically continuing the agent. Terminates cleanly when
   gloss marks the session done (guarded against runaway).
@@ -97,6 +98,26 @@ tool — only the agent can. So the *final* re-invocation is still the model's
 action; the hook just re-asks, deterministically, every turn until done. That
 converts "did it remember?" into "it's re-prompted every turn." Big robustness
 win, short of literally forcing the call. That's the ceiling in path (A).
+
+## Session state & concurrency
+
+Multiple live reviews can run at once across multiple Claude sessions, so session
+state is **per-session, never global**:
+
+- Each review writes `~/.gloss/sessions/{id}.json` (random `{id}`) holding
+  `{ status, file, cwd, port, pendingCritical }`. The **Done sentinel and
+  liveness are scoped to that `{id}`** — not the file's folder — so two reviews of
+  files in the same directory don't collide (today's `<dir>/.gloss-done` must move
+  under the session id).
+- The `Stop` hook reads the Claude session's `cwd` from stdin and force-continues
+  only if some `~/.gloss/sessions/*.json` is `open` with a matching `cwd`. The MCP
+  server is spawned per Claude session, so its `process.cwd()` matches.
+
+**Known limit:** correlation is by `cwd`, so two Claude sessions in the *same*
+directory each running a review can't be told apart — the hook would nudge both.
+Exact correlation needs the Claude `session_id` in the gloss blob, which the MCP
+server doesn't natively receive; resolvable later via a `SessionStart` hook that
+records `{session_id → cwd}`, or if Claude exposes the id to MCP servers.
 
 ## First-run onboarding
 
@@ -185,10 +206,21 @@ notes as a `HEADLESS_COMMENT>` line.
 - **Ambient critical comments** when the agent isn't in an active review — live
   edits only work inside an open, agent-backed `review_markdown` session.
 
+## Decisions (resolved in review)
+
+- **Session files:** `~/.gloss/sessions/{id}.json`, per-session, multi-session
+  safe (see Session state & concurrency).
+- **Queue transport:** extend `*.comments.json` with a per-comment
+  `status: "saved" | "queued" | "working" | "done" | "orphaned"` (default
+  `"saved"`; `"queued"` = send now). No sibling file; backward-compatible.
+- **Hook scope:** user-level `~/.claude/settings.json`, inert unless a session is
+  open. `--project` flag for committed team setup.
+- **Acceptance:** auto-resolve on agent completion; verify at apply time and
+  re-fire a critical if wrong. No required per-comment acceptance.
+
 ## Open questions
 
-- Exact shape of the session-state file the `Stop` hook reads.
-- Where queued-critical comments are transported (extend `*.comments.json` vs a
-  sibling queue file).
-- `gls setup` scope: user-level vs project-level `settings.json` for the hooks.
-- How aggressively to auto-resolve vs. require reviewer acceptance.
+- `Stop`-hook ↔ Claude-session correlation when two sessions share a `cwd`
+  (cwd-keying is the v1; `session_id` would make it exact).
+- Whether Claude exposes a `session_id` to MCP servers / hooks we can use for
+  precise correlation — worth a spike before building the hook.

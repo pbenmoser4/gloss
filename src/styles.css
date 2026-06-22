@@ -307,6 +307,34 @@ body {
 .card.resolved {
   opacity: 0.6;
 }
+.card.queued {
+  border-color: #d97706;
+  box-shadow: var(--shadow-md), 0 0 0 3px rgba(217, 119, 6, 0.12);
+}
+.queue-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.55rem;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.12);
+}
+.queue-badge.working {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.card-action.send {
+  color: #b45309;
+  font-weight: 600;
+}
+.card-action.send:hover {
+  background: rgba(217, 119, 6, 0.12);
+  color: #92400e;
+}
 .card.draft {
   box-shadow: var(--shadow-lg);
   border-color: var(--accent);

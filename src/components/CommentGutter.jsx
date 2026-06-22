@@ -38,10 +38,13 @@ export default function CommentGutter({
   activeId,
   hoveredId,
   showResolved,
+  agentBacked,
+  queuePos,
   onActivate,
   onHover,
   onResolve,
   onDelete,
+  onSetStatus,
   onSaveDraft,
   onCancelDraft,
   contentVersion,
@@ -110,10 +113,13 @@ export default function CommentGutter({
             comment={c}
             active={c.id === activeId}
             hovered={c.id === hoveredId}
+            agentBacked={agentBacked}
+            queue={queuePos?.get(c.id)}
             onActivate={onActivate}
             onHover={onHover}
             onResolve={onResolve}
             onDelete={onDelete}
+            onSetStatus={onSetStatus}
           />
         </div>
       ))}

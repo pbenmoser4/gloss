@@ -23,3 +23,5 @@ export const saveComments = (p, data) =>
 export const markDone = (p) => request(`/api/done?path=${q(p)}`, { method: 'POST' })
 
 export const fetchList = () => request('/api/list')
+
+export const fetchSession = () => request('/api/session')

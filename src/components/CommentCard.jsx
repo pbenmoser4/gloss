@@ -9,18 +9,32 @@ function relTime(iso) {
   return new Date(iso).toLocaleDateString()
 }
 
+const ordinal = (n) => {
+  const s = ['th', 'st', 'nd', 'rd']
+  const v = n % 100
+  return n + (s[(v - 20) % 10] || s[v] || s[0])
+}
+
 // A single comment, Google-Docs style: avatar + author + time, the quoted
 // anchor text, the body, and hover/active actions. Collapsed unless active.
+// In an agent-backed (MCP) session it can be "sent now" to queue it for an edit.
 export default function CommentCard({
   comment,
   active,
   hovered,
+  agentBacked,
+  queue,
   onActivate,
   onHover,
   onResolve,
   onDelete,
+  onSetStatus,
 }) {
   const c = comment
+  const status = c.status || 'saved'
+  const queued = status === 'queued'
+  const working = status === 'working'
+
   return (
     <div
       className={[
@@ -28,6 +42,7 @@ export default function CommentCard({
         active && 'active',
         hovered && 'hovered',
         c.resolved && 'resolved',
+        (queued || working) && 'queued',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -47,7 +62,38 @@ export default function CommentCard({
       <div className="card-quote">{c.quote}</div>
       <p className="card-body">{c.body}</p>
 
+      {working && <div className="queue-badge working">⟳ working…</div>}
+      {queued && (
+        <div className="queue-badge">
+          ⏳ waiting on agent
+          {queue?.n ? ` — ${ordinal(queue.n)} in line` : ''}
+        </div>
+      )}
+
       <div className="card-actions">
+        {agentBacked && !c.resolved && status === 'saved' && (
+          <button
+            className="card-action send"
+            title="Queue this comment for the agent to edit now"
+            onClick={(e) => {
+              e.stopPropagation()
+              onSetStatus(c, 'queued')
+            }}
+          >
+            ⚡ Send now
+          </button>
+        )}
+        {queued && (
+          <button
+            className="card-action"
+            onClick={(e) => {
+              e.stopPropagation()
+              onSetStatus(c, 'saved')
+            }}
+          >
+            Cancel send
+          </button>
+        )}
         <button
           className="card-action"
           onClick={(e) => {

@@ -74,6 +74,8 @@ function glossApi() {
   // Where to drop the "done" signal the review loop waits on. Session-scoped
   // (under ~/.gloss/sessions), set by lib/review.js. Absent in browse mode.
   const DONE_FILE = process.env.GLOSS_SESSION_DONE || null
+  // Only agent-backed (MCP) sessions expose "send now"; CLI/browse do not.
+  const AGENT_BACKED = !!process.env.GLOSS_AGENT
   const GRACE_MS = 2500
 
   return {
@@ -126,6 +128,10 @@ function glossApi() {
             const files = await listMarkdown(ROOT, ROOT)
             files.sort((a, b) => a.rel.localeCompare(b.rel))
             return json(res, 200, { root: ROOT, files })
+          }
+
+          if (url.pathname === '/api/session' && req.method === 'GET') {
+            return json(res, 200, { agentBacked: AGENT_BACKED })
           }
 
           const filePath = rawPath ? safe(rawPath) : null

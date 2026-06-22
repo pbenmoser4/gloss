@@ -13,7 +13,7 @@ import {
   scrollToOffset,
   selectionRect,
 } from './anchoring'
-import { fetchComments, fetchFile, fetchList, markDone, saveComments } from './api'
+import { fetchComments, fetchFile, fetchList, fetchSession, markDone, saveComments } from './api'
 import CommentGutter from './components/CommentGutter'
 import NotesEditor from './components/NotesEditor'
 import SelectionToolbar from './components/SelectionToolbar'
@@ -37,6 +37,7 @@ export default function App() {
   const [saving, setSaving] = useState(false)
   const [poppedOut, setPoppedOut] = useState(false) // notes editor is in a PiP window
   const [notesKey, setNotesKey] = useState(0) // bump to remount the main editor
+  const [agentBacked, setAgentBacked] = useState(false) // MCP session → "send now"
   const [draft, setDraft] = useState(null)
   const [activeId, setActiveId] = useState(null)
   const [hoveredId, setHoveredId] = useState(null)
@@ -75,6 +76,13 @@ export default function App() {
     const onPop = () => setFilePath(getParam('path'))
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
+  // Is there a calling agent (MCP session)? Gates the "send now" affordance.
+  useEffect(() => {
+    fetchSession()
+      .then((s) => setAgentBacked(!!s.agentBacked))
+      .catch(() => {})
   }, [])
 
   // Liveness channel: hold an SSE connection open for the life of the tab. When
@@ -346,6 +354,17 @@ export default function App() {
     persist(comments.map((x) => (x.id === c.id ? { ...x, resolved: !x.resolved } : x)))
   const deleteComment = (c) => persist(comments.filter((x) => x.id !== c.id))
 
+  // Two-tier comments: "send now" queues a comment for the agent; the dispatch
+  // loop (step 3) flips queued → working → done. `queuedAt` keeps the order.
+  const setCommentStatus = (c, status) =>
+    persist(
+      comments.map((x) =>
+        x.id === c.id
+          ? { ...x, status, queuedAt: status === 'queued' ? new Date().toISOString() : undefined }
+          : x,
+      ),
+    )
+
   // Click on highlighted text → activate that comment (like Google Docs).
   const onDocClick = (e) => {
     // The doc is contentEditable (for caret nav), which swallows link clicks —
@@ -423,6 +442,14 @@ export default function App() {
 
   const openCount = comments.filter((c) => !c.resolved).length
   const resolvedCount = comments.length - openCount
+
+  // Position in the agent queue (1-based). The "working" one is being handled now.
+  const queueList = comments
+    .filter((c) => c.status === 'queued' || c.status === 'working')
+    .sort((a, b) => (a.queuedAt || a.createdAt || '').localeCompare(b.queuedAt || b.createdAt || ''))
+  const queuePos = new Map(
+    queueList.map((c, i) => [c.id, { n: i + 1, total: queueList.length, working: c.status === 'working' }]),
+  )
 
   return (
     <div className="layout">
@@ -518,10 +545,13 @@ export default function App() {
                 hoveredId={hoveredId}
                 showResolved={showResolved}
                 contentVersion={content}
+                agentBacked={agentBacked}
+                queuePos={queuePos}
                 onActivate={activateComment}
                 onHover={setHoveredId}
                 onResolve={resolveComment}
                 onDelete={deleteComment}
+                onSetStatus={setCommentStatus}
                 onSaveDraft={saveDraft}
                 onCancelDraft={() => setDraft(null)}
               />

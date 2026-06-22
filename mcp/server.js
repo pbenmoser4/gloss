@@ -29,7 +29,7 @@ async function main() {
         .describe('Max milliseconds to wait for the human (default: wait indefinitely)'),
     },
     async ({ path: file, timeoutMs }) => {
-      const result = await reviewMarkdown(file, { timeoutMs: timeoutMs || 0 })
+      const result = await reviewMarkdown(file, { timeoutMs: timeoutMs || 0, agentBacked: true })
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
     },
   )

@@ -322,9 +322,10 @@ export default function App() {
     }
 
     setComments(nextComments)
-    if (orphans.length || queueId || nextComments.length !== comments.length) {
-      writeDoc({ comments: nextComments, notes: nextNotes })
-    }
+    // Always persist the re-anchored offsets, even when a comment only *moved*:
+    // otherwise the background status-poll re-reads the file's pre-edit anchor
+    // and clobbers the correction, so the highlight drifts.
+    writeDoc({ comments: nextComments, notes: nextNotes })
   }, [content])
 
   const persist = (next) => {

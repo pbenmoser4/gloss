@@ -71,6 +71,9 @@ function glossApi() {
   // and doesn't reconnect within a grace window, we drop the same sentinel the
   // Done button does, so the waiting review (MCP tool or `gloss review`) completes.
   const REVIEW_MODE = !!process.env.GLOSS_REVIEW
+  // Where to drop the "done" signal the review loop waits on. Session-scoped
+  // (under ~/.gloss/sessions), set by lib/review.js. Absent in browse mode.
+  const DONE_FILE = process.env.GLOSS_SESSION_DONE || null
   const GRACE_MS = 2500
 
   return {
@@ -106,10 +109,10 @@ function glossApi() {
           }
           req.on('close', () => {
             aliveCount = Math.max(0, aliveCount - 1)
-            if (aliveCount === 0 && REVIEW_MODE && !closing) {
+            if (aliveCount === 0 && REVIEW_MODE && DONE_FILE && !closing) {
               shutdownTimer = setTimeout(() => {
                 if (aliveCount === 0 && !closing) {
-                  fs.writeFile(path.join(ROOT, '.gloss-done'), '', 'utf8').catch(() => {})
+                  fs.writeFile(DONE_FILE, '', 'utf8').catch(() => {})
                 }
               }, GRACE_MS)
             }
@@ -151,11 +154,11 @@ function glossApi() {
             return json(res, 200, { ok: true, commentsPath: cp })
           }
 
-          // Spin-down signal for the MCP wrapper: the user clicked "Done".
-          // Drop a sentinel file the MCP server polls for; it carries the path
-          // of the file that was reviewed.
+          // Spin-down signal for the review loop: the user clicked "Done".
+          // Drop the session-scoped done file the loop polls for. No-op in
+          // browse mode (no DONE_FILE), where nothing is waiting.
           if (url.pathname === '/api/done' && req.method === 'POST') {
-            await fs.writeFile(path.join(ROOT, '.gloss-done'), filePath || '', 'utf8')
+            if (DONE_FILE) await fs.writeFile(DONE_FILE, '', 'utf8')
             return json(res, 200, { ok: true })
           }
 

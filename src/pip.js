@@ -52,8 +52,8 @@ export function copyStylesTo(targetDoc) {
       font: 16px/1.65 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       color: #1f2328;
     }
-    /* In the tiny window the editor should just fill it — not sticky/offset. */
-    .pip-root .notes-editor { position: static; inset: auto; height: 100%; top: auto; padding-top: 0; }
+    /* In the tiny window the editor should just fill it — not fixed/offset. */
+    .pip-root .notes-editor { position: static; inset: auto; left: auto; width: auto; height: 100%; top: auto; padding-top: 0; }
     .pip-root .nt-placeholder { left: 1.1rem; right: 1.1rem; top: 0.85rem; }
   `
   targetDoc.head.appendChild(base)

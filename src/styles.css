@@ -470,11 +470,16 @@ body {
   inset: 0;
 }
 .notes-editor {
-  position: sticky;
-  top: calc(var(--topbar-h) + var(--tabs-h));
-  height: calc(100vh - var(--topbar-h) - var(--tabs-h) - 1.5rem);
+  /* Fixed to the viewport (box synced to the gutter column in JS) so document
+     scroll can never push it under the tabs and clip it. --notes-top tracks the
+     tab bar's bottom edge as it goes from in-flow to sticky. */
+  position: fixed;
+  top: var(--notes-top, calc(var(--topbar-h) + var(--tabs-h)));
+  left: var(--notes-left, auto);
+  width: var(--notes-width, var(--gutter-w));
+  height: calc(100vh - var(--notes-top, calc(var(--topbar-h) + var(--tabs-h))) - 1rem);
   overflow: auto;
-  padding-top: 0.75rem;
+  padding-top: 0.5rem;
 }
 .nt-placeholder {
   position: absolute;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -38,6 +38,8 @@ export default function App() {
   const [poppedOut, setPoppedOut] = useState(false) // notes editor is in a PiP window
   const [notesKey, setNotesKey] = useState(0) // bump to remount the main editor
   const [agentBacked, setAgentBacked] = useState(false) // MCP session → "send now"
+  const panelRef = useRef(null) // right column, for pinning the notes editor
+  const tabsRef = useRef(null) // the Comments/Notes tab bar (notes editor sits below it)
   const [draft, setDraft] = useState(null)
   const [activeId, setActiveId] = useState(null)
   const [hoveredId, setHoveredId] = useState(null)
@@ -135,6 +137,36 @@ export default function App() {
   }, [content])
 
   const focusDoc = useCallback(() => docRef.current?.focus({ preventScroll: true }), [])
+
+  // The notes editor is position:fixed (so document scroll never clips it at the
+  // bottom). Sync its box to the gutter column, and track the tab bar's bottom
+  // edge as it transitions from in-flow to sticky, so the editor always sits just
+  // beneath the tabs in every scroll position. rAF-throttled.
+  useLayoutEffect(() => {
+    if (tab !== 'notes') return
+    const el = panelRef.current
+    const tabsEl = tabsRef.current
+    if (!el || !tabsEl) return
+    let raf = 0
+    const measure = () => {
+      raf = 0
+      const r = el.getBoundingClientRect()
+      el.style.setProperty('--notes-left', `${r.left}px`)
+      el.style.setProperty('--notes-width', `${r.width}px`)
+      el.style.setProperty('--notes-top', `${tabsEl.getBoundingClientRect().bottom}px`)
+    }
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(measure)
+    }
+    measure()
+    window.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('resize', schedule)
+    return () => {
+      window.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      if (raf) cancelAnimationFrame(raf)
+    }
+  }, [tab, content])
 
   // Keep keyboard focus on the doc while reading (so arrows drive the caret, not
   // the page scroll). Refocus when returning to the Comments tab or loading a
@@ -494,8 +526,8 @@ export default function App() {
           <Markdown remarkPlugins={[remarkGfm]}>{content}</Markdown>
         </article>
 
-        <div className="panel">
-          <div className="panel-tabs" role="tablist">
+        <div className="panel" ref={panelRef}>
+          <div className="panel-tabs" role="tablist" ref={tabsRef}>
             <button
               role="tab"
               className={`panel-tab${tab === 'comments' ? ' active' : ''}`}

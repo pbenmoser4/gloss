@@ -38,8 +38,14 @@ export default function App() {
   const [poppedOut, setPoppedOut] = useState(false) // notes editor is in a PiP window
   const [notesKey, setNotesKey] = useState(0) // bump to remount the main editor
   const [agentBacked, setAgentBacked] = useState(false) // MCP session → "send now"
+  const [pendingCount, setPendingCount] = useState(0) // agent edits staged, not yet applied
   const panelRef = useRef(null) // right column, for pinning the notes editor
   const tabsRef = useRef(null) // the Comments/Notes tab bar (notes editor sits below it)
+  const contentRef = useRef(content)
+  contentRef.current = content
+  const pendingContentRef = useRef(null) // latest staged file content awaiting apply
+  const reanchorRef = useRef(false) // re-anchor on the next content render
+  const queueAfterApplyRef = useRef(null) // comment id to queue once pending is applied
   const [draft, setDraft] = useState(null)
   const [activeId, setActiveId] = useState(null)
   const [hoveredId, setHoveredId] = useState(null)
@@ -240,22 +246,86 @@ export default function App() {
   }
 
   // In an agent-backed session the dispatch loop flips comment statuses
-  // (queued → working → done) directly in the file. Poll to reflect that live,
-  // skipping right after a local write so we never overwrite the user's change.
+  // (queued → working → done) in the file, and the agent edits the .md itself.
+  // Poll both: reflect status changes live, and STAGE (not auto-apply) any new
+  // file content so the reader isn't yanked mid-read. Skip right after a local
+  // write so we never overwrite the user's change.
   useEffect(() => {
     if (!filePath || !agentBacked) return
     const t = setInterval(async () => {
       if (Date.now() - lastWriteRef.current < 1200) return
       try {
-        const data = await fetchComments(filePath)
-        const next = data.comments || []
+        const [f, c] = await Promise.all([fetchFile(filePath), fetchComments(filePath)])
+        const next = c.comments || []
         setComments((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+        const fresh = f.content
+        if (fresh !== contentRef.current && fresh !== pendingContentRef.current) {
+          pendingContentRef.current = fresh
+          setPendingCount((n) => n + 1)
+        }
       } catch {
         /* transient */
       }
     }, 1200)
     return () => clearInterval(t)
   }, [filePath, agentBacked])
+
+  // Apply staged edits on demand. Aggregates: jumps straight to the latest file.
+  const applyUpdates = useCallback(() => {
+    const next = pendingContentRef.current
+    if (next == null) return
+    pendingContentRef.current = null
+    setPendingCount(0)
+    reanchorRef.current = true
+    setContent(next) // triggers the re-anchor pass below once it renders
+  }, [])
+
+  // After applied content renders, re-anchor every open comment by its quoted
+  // text. Exact unique match → new offsets; otherwise it's orphaned and moved
+  // into notes as a HEADLESS_COMMENT line (fail-loud — never silently wrong).
+  useLayoutEffect(() => {
+    if (!reanchorRef.current) return
+    reanchorRef.current = false
+    const docEl = docRef.current
+    if (!docEl) return
+    const full = docEl.textContent || ''
+    const survivors = []
+    const orphans = []
+    for (const c of comments) {
+      if (c.resolved) {
+        survivors.push(c)
+        continue
+      }
+      const first = c.quote ? full.indexOf(c.quote) : -1
+      const unique = first !== -1 && full.indexOf(c.quote, first + 1) === -1
+      if (unique) {
+        survivors.push({ ...c, anchor: { start: first, end: first + c.quote.length } })
+      } else {
+        orphans.push(`HEADLESS_COMMENT> ${c.quote}: ${c.body}`)
+      }
+    }
+
+    const queueId = queueAfterApplyRef.current
+    queueAfterApplyRef.current = null
+    let nextComments = survivors
+    if (queueId) {
+      nextComments = survivors.map((c) =>
+        c.id === queueId ? { ...c, status: 'queued', queuedAt: new Date().toISOString() } : c,
+      )
+    }
+
+    let nextNotes = notesRef.current
+    if (orphans.length) {
+      nextNotes = (nextNotes ? nextNotes + '\n\n' : '') + orphans.join('\n')
+      setNotes(nextNotes)
+      setNotesKey((k) => k + 1) // remount the notes editor to show the appended lines
+    }
+
+    setComments(nextComments)
+    if (orphans.length || queueId || nextComments.length !== comments.length) {
+      writeDoc({ comments: nextComments, notes: nextNotes })
+    }
+  }, [content])
 
   const persist = (next) => {
     setComments(next)
@@ -407,8 +477,15 @@ export default function App() {
   const deleteComment = (c) => persist(comments.filter((x) => x.id !== c.id))
 
   // Two-tier comments: "send now" queues a comment for the agent; the dispatch
-  // loop (step 3) flips queued → working → done. `queuedAt` keeps the order.
-  const setCommentStatus = (c, status) =>
+  // loop flips queued → working → done. `queuedAt` keeps the order.
+  const setCommentStatus = (c, status) => {
+    // Stale-content rule: if the agent's edits are staged, apply them first so a
+    // "send now" dispatches against the current file (re-anchored), then queue.
+    if (status === 'queued' && pendingContentRef.current != null) {
+      queueAfterApplyRef.current = c.id
+      applyUpdates()
+      return
+    }
     persist(
       comments.map((x) =>
         x.id === c.id
@@ -416,6 +493,7 @@ export default function App() {
           : x,
       ),
     )
+  }
 
   // Click on highlighted text → activate that comment (like Google Docs).
   const onDocClick = (e) => {
@@ -449,6 +527,10 @@ export default function App() {
     setActiveId(null)
     setDraft(null)
     setTab('comments')
+    pendingContentRef.current = null
+    reanchorRef.current = false
+    queueAfterApplyRef.current = null
+    setPendingCount(0)
   }
 
   const done = async () => {
@@ -513,6 +595,15 @@ export default function App() {
           {filePath.split('/').pop()}
         </span>
         <div className="topbar-spacer" />
+        {pendingCount > 0 && (
+          <button
+            className="updates-btn"
+            onClick={applyUpdates}
+            title="The agent edited the document — apply the changes now"
+          >
+            ⟳ Apply {pendingCount} update{pendingCount === 1 ? '' : 's'}
+          </button>
+        )}
         {tab === 'comments' && resolvedCount > 0 && (
           <button
             className="ghost"

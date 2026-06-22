@@ -571,6 +571,20 @@ button.ghost {
   color: var(--muted);
   cursor: pointer;
 }
+.updates-btn {
+  border: 1px solid rgba(217, 119, 6, 0.4);
+  background: rgba(217, 119, 6, 0.1);
+  color: #b45309;
+  border-radius: 8px;
+  padding: 0.4rem 0.7rem;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.updates-btn:hover {
+  background: rgba(217, 119, 6, 0.18);
+}
 button.ghost:hover {
   border-color: #d9d5cc;
   color: var(--fg);

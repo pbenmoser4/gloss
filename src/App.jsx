@@ -57,6 +57,7 @@ export default function App() {
   const notesRef = useRef(notes)
   notesRef.current = notes
   const notesTimer = useRef(null)
+  const lastWriteRef = useRef(0) // throttle status polling right after a local write
   // Where the caret should land after a comment composer closes (the anchor of
   // the text being commented on), so saving doesn't dump the caret at the top.
   const pendingCaret = useRef(null)
@@ -228,6 +229,7 @@ export default function App() {
 
   // Write the whole sibling document (comments + notes) in one shot.
   const writeDoc = (over = {}) => {
+    lastWriteRef.current = Date.now() // pause status polling so it can't clobber this
     const payload = {
       version: 1,
       file: filePath,
@@ -236,6 +238,24 @@ export default function App() {
     }
     return saveComments(filePath, payload).catch((e) => flash('Save failed: ' + e.message))
   }
+
+  // In an agent-backed session the dispatch loop flips comment statuses
+  // (queued → working → done) directly in the file. Poll to reflect that live,
+  // skipping right after a local write so we never overwrite the user's change.
+  useEffect(() => {
+    if (!filePath || !agentBacked) return
+    const t = setInterval(async () => {
+      if (Date.now() - lastWriteRef.current < 1200) return
+      try {
+        const data = await fetchComments(filePath)
+        const next = data.comments || []
+        setComments((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+      } catch {
+        /* transient */
+      }
+    }, 1200)
+    return () => clearInterval(t)
+  }, [filePath, agentBacked])
 
   const persist = (next) => {
     setComments(next)

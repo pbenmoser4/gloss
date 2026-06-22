@@ -20,7 +20,14 @@ async function main() {
 
   mcp.tool(
     'review_markdown',
-    'Open a Markdown file in the gloss UI for a human to review read-only and leave anchored comments. Blocks until the human clicks "Done reviewing", then returns their comments inline (quote + body per comment), any freeform `notes` they wrote (markdown not tied to a specific passage), and the comments-file path. Use this to get human feedback on a proposal you wrote to a .md file, then revise it.',
+    [
+      'Open a Markdown file in the gloss UI for a human to review and comment on. Blocks until the next event and returns one of two shapes:',
+      '',
+      '- {"mode":"critical", comment, remaining, notes, instruction}: the reviewer marked a comment "send now" for an immediate edit. Apply the edit that `comment` (quote + body) asks for to the file, treating `notes` as standing read-only context (never modify the notes). Then CALL review_markdown AGAIN with the same path to continue. Do not end your turn until a call returns mode:"done".',
+      '- {"mode":"done", comments, notes, commentsPath}: the reviewer finished (clicked Done or closed the tab). `comments` are their remaining feedback (quote + body each) and `notes` is freeform markdown not tied to a passage. Revise the file accordingly. The session is over.',
+      '',
+      'Typical use: write a proposal to a .md, call review_markdown, then loop on any mode:"critical" edits, and finally act on the mode:"done" batch.',
+    ].join('\n'),
     {
       path: z.string().describe('Absolute path to the .md file to review'),
       timeoutMs: z

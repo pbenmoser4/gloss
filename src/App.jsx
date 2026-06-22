@@ -292,7 +292,9 @@ export default function App() {
     const survivors = []
     const orphans = []
     for (const c of comments) {
-      if (c.resolved) {
+      // Keep resolved and in-flight (working/done) comments as-is — never orphan
+      // a comment that's mid-dispatch just because the agent edited its quote.
+      if (c.resolved || c.status === 'working' || c.status === 'done') {
         survivors.push(c)
         continue
       }

@@ -469,6 +469,12 @@ export default function App() {
   const resolveComment = (c) =>
     persist(comments.map((x) => (x.id === c.id ? { ...x, resolved: !x.resolved } : x)))
   const deleteComment = (c) => persist(comments.filter((x) => x.id !== c.id))
+  const editComment = (c, body) =>
+    persist(
+      comments.map((x) =>
+        x.id === c.id ? { ...x, body, editedAt: new Date().toISOString() } : x,
+      ),
+    )
 
   // Two-tier comments: "send now" queues a comment for the agent; the dispatch
   // loop flips queued → working → done. `queuedAt` keeps the order.
@@ -689,6 +695,7 @@ export default function App() {
                 onResolve={resolveComment}
                 onDelete={deleteComment}
                 onSetStatus={setCommentStatus}
+                onEdit={editComment}
                 onSaveDraft={saveDraft}
                 onCancelDraft={() => setDraft(null)}
               />

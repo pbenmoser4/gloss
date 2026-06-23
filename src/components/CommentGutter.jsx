@@ -45,6 +45,7 @@ export default function CommentGutter({
   onResolve,
   onDelete,
   onSetStatus,
+  onEdit,
   onSaveDraft,
   onCancelDraft,
   contentVersion,
@@ -120,6 +121,7 @@ export default function CommentGutter({
             onResolve={onResolve}
             onDelete={onDelete}
             onSetStatus={onSetStatus}
+            onEdit={onEdit}
           />
         </div>
       ))}

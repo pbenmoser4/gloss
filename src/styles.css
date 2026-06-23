@@ -435,8 +435,9 @@ body {
   background: rgba(185, 28, 28, 0.08);
 }
 
-/* draft / composer card */
-.card.draft textarea {
+/* draft / composer card + inline comment editor */
+.card.draft textarea,
+.card-edit {
   width: 100%;
   resize: vertical;
   border: 1px solid var(--line);
@@ -446,7 +447,11 @@ body {
   font-size: 0.9rem;
   min-height: 4.5rem;
 }
-.card.draft textarea:focus {
+.card-edit {
+  margin: 0;
+}
+.card.draft textarea:focus,
+.card-edit:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);

@@ -15,6 +15,7 @@
     "setup": "node bin/gloss.js setup",
     "start": "node bin/gloss.js",
     "mcp": "node mcp/server.js",
+    "test": "node --test",
     "build": "vite build",
     "preview": "vite preview"
   },

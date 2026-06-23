@@ -76,6 +76,9 @@ function glossApi() {
   const DONE_FILE = process.env.GLOSS_SESSION_DONE || null
   // Only agent-backed (MCP) sessions expose "send now"; CLI/browse do not.
   const AGENT_BACKED = !!process.env.GLOSS_AGENT
+  // Monotonic edit counter the PostToolUse hook bumps when the agent edits the
+  // reviewed file; the client polls it to know when to stage a reload.
+  const EDITS_FILE = process.env.GLOSS_SESSION_EDITS || null
   const GRACE_MS = 2500
 
   return {
@@ -132,6 +135,18 @@ function glossApi() {
 
           if (url.pathname === '/api/session' && req.method === 'GET') {
             return json(res, 200, { agentBacked: AGENT_BACKED })
+          }
+
+          if (url.pathname === '/api/edits' && req.method === 'GET') {
+            let rev = 0
+            if (EDITS_FILE) {
+              try {
+                rev = parseInt(await fs.readFile(EDITS_FILE, 'utf8'), 10) || 0
+              } catch {
+                /* no edits yet → 0 */
+              }
+            }
+            return json(res, 200, { rev })
           }
 
           const filePath = rawPath ? safe(rawPath) : null

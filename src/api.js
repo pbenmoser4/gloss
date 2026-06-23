@@ -25,3 +25,8 @@ export const markDone = (p) => request(`/api/done?path=${q(p)}`, { method: 'POST
 export const fetchList = () => request('/api/list')
 
 export const fetchSession = () => request('/api/session')
+
+// Monotonic edit counter bumped by the PostToolUse hook each time the agent
+// edits the file under review. A bump is the deterministic "stage a reload"
+// signal; the client falls back to periodic content polling if it never moves.
+export const fetchEdits = () => request('/api/edits')

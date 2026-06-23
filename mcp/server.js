@@ -13,7 +13,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { reviewMarkdown } from '../lib/review.js'
+import { resolveComments, reviewMarkdown } from '../lib/review.js'
 
 async function main() {
   const mcp = new McpServer({ name: 'gloss', version: '0.1.0' })
@@ -24,9 +24,9 @@ async function main() {
       'Open a Markdown file in the gloss UI for a human to review and comment on. Blocks until the next event and returns one of two shapes:',
       '',
       '- {"mode":"critical", comment, remaining, notes, instruction}: the reviewer marked a comment "send now" for an immediate edit. Apply the edit that `comment` (quote + body) asks for to the file, treating `notes` as standing read-only context (never modify the notes). Then CALL review_markdown AGAIN with the same path to continue. Do not end your turn until a call returns mode:"done".',
-      '- {"mode":"done", comments, notes, commentsPath}: the reviewer finished (clicked Done or closed the tab). `comments` are their remaining feedback (quote + body each) and `notes` is freeform markdown not tied to a passage. Revise the file accordingly. The session is over.',
+      '- {"mode":"done", comments, notes, commentsPath}: the reviewer finished (clicked Done or closed the tab). `comments` are their remaining feedback (each with an `id`, quote + body) and `notes` is freeform markdown not tied to a passage. Revise the file accordingly, then call resolve_comments with the ids you addressed (leave any you could not handle open). The session is over.',
       '',
-      'Typical use: write a proposal to a .md, call review_markdown, then loop on any mode:"critical" edits, and finally act on the mode:"done" batch.',
+      'Typical use: write a proposal to a .md, call review_markdown, then loop on any mode:"critical" edits, and finally act on the mode:"done" batch and resolve_comments the ones you handled.',
     ].join('\n'),
     {
       path: z.string().describe('Absolute path to the .md file to review'),
@@ -37,6 +37,26 @@ async function main() {
     },
     async ({ path: file, timeoutMs }) => {
       const result = await reviewMarkdown(file, { timeoutMs: timeoutMs || 0, agentBacked: true })
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
+    },
+  )
+
+  mcp.tool(
+    'resolve_comments',
+    [
+      "Mark reviewer comments resolved after you've addressed them — the way to close",
+      'out the batch returned by review_markdown\'s mode:"done". Pass the `id` of each',
+      'comment you handled; resolved comments drop out of the reviewer\'s open list and',
+      "won't come back on the next review. Leave comments you couldn't address open.",
+    ].join('\n'),
+    {
+      path: z.string().describe('Absolute path to the reviewed .md file'),
+      ids: z
+        .array(z.string())
+        .describe('The `id`s of the comments you addressed (from review_markdown)'),
+    },
+    async ({ path: file, ids }) => {
+      const result = await resolveComments(file, ids)
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
     },
   )

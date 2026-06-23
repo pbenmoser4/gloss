@@ -128,19 +128,26 @@ first writing it.
 
 ## MCP server (LLM-driven review)
 
-An MCP server exposes a single tool, `review_markdown`, so an LLM can request
-human review of a `.md` file it wrote, then read the comments back. It's the same
-blocking flow as `gls review` (the shared core lives in `lib/review.js`) — use
-MCP for an in-loop agent that awaits the result as a tool call, and the CLI for
-humans, scripts, or shell-only agents. The tool:
+An MCP server exposes two tools so an LLM can request human review of a `.md`
+file it wrote, read the comments back, and close them out. It's the same blocking
+flow as `gls review` (the shared core lives in `lib/review.js`) — use MCP for an
+in-loop agent that awaits the result as a tool call, and the CLI for humans,
+scripts, or shell-only agents.
+
+`review_markdown`:
 
 1. spins up the gloss UI scoped to the file's folder,
 2. opens the file in your browser,
 3. **blocks** until you click **Done reviewing** (or simply close the browser
    tab — that ends the session too),
-4. returns your comments inline (`quote` + `body`) plus any freeform `notes`
-   and the comments-file path,
+4. returns your comments inline (each with an `id`, `quote` + `body`) plus any
+   freeform `notes` and the comments-file path,
 5. spins the UI back down.
+
+`resolve_comments({ path, ids })` then lets the agent mark the comments it
+addressed `resolved: true` (gloss keeps owning the JSON — the agent never
+hand-edits it). Resolved comments fold under **Show resolved** and drop out of
+the next review's open set. The CLI twin is `gls resolve <file.md> <id…>`.
 
 `npm run setup` already registers this for you (with the correct absolute path).
 To do it by hand instead, register it once, globally (available in every

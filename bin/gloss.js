@@ -3,6 +3,7 @@
 //
 //   gls [folder] [--port N] [--no-open]        browse & comment on every .md
 //   gls review <file.md> [--json] ...          block on a single-file review
+//   gls resolve <file.md> <id...> [--json]     mark comments resolved (agent-facing)
 //   gls setup                                  link + register MCP + install hooks
 //   gls hook stop                              (internal) the Stop hook
 //   gls hook edit                              (internal) PostToolUse edit signal
@@ -29,6 +30,7 @@ const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const argv = process.argv.slice(2)
 
 if (argv[0] === 'review') await runReview(argv.slice(1))
+else if (argv[0] === 'resolve') await runResolve(argv.slice(1))
 else if (argv[0] === 'hook') await runHook(argv.slice(1))
 else if (argv[0] === 'setup') await runSetup()
 else await runBrowse(argv)
@@ -93,6 +95,37 @@ function printSummary(r) {
 }
 
 const truncate = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
+
+// ---- gls resolve <file> <id...> ---------------------------------------------
+// CLI twin of the MCP `resolve_comments` tool: mark addressed comments resolved.
+async function runResolve(args) {
+  let file = null
+  let json = false
+  const ids = []
+  for (const a of args) {
+    if (a === '--json') json = true
+    else if (a === '-h' || a === '--help') {
+      console.log('Usage: gls resolve <file.md> <id...> [--json]')
+      process.exit(0)
+    } else if (!a.startsWith('-')) {
+      if (!file) file = a
+      else ids.push(a)
+    }
+  }
+  if (!file || !ids.length) {
+    console.error('gls resolve: usage: gls resolve <file.md> <id...> [--json]')
+    process.exit(2)
+  }
+
+  const { resolveComments } = await import('../lib/review.js')
+  const r = await resolveComments(path.resolve(process.cwd(), file), ids)
+  if (json) process.stdout.write(JSON.stringify(r, null, 2) + '\n')
+  else
+    console.log(
+      `Resolved ${r.resolved} of ${r.requested} requested in ${path.basename(r.commentsPath)}`,
+    )
+  process.exit(0)
+}
 
 // ---- gls hook <stop|edit> ---------------------------------------------------
 async function runHook(args) {
@@ -348,6 +381,7 @@ async function runBrowse(args) {
       console.log('Usage:')
       console.log('  gls [folder] [--port N] [--no-open]      browse & comment')
       console.log('  gls review <file.md> [--json] [--no-open] [--timeout MS]')
+      console.log('  gls resolve <file.md> <id...> [--json]   mark comments resolved')
       console.log('  gls setup                                link + register MCP + hooks')
       process.exit(0)
     } else if (!a.startsWith('-')) folder = a

@@ -5,14 +5,25 @@
 //   gls review <file.md> [--json] ...          block on a single-file review
 //   gls setup                                  link + register MCP + install hooks
 //   gls hook stop                              (internal) the Stop hook
+//   gls hook edit                              (internal) PostToolUse edit signal
+//   gls hook claim                             (internal) PostToolUse session_id claim
 //
 // vite is imported lazily so the fast paths (hook, setup) don't pull it in —
-// the Stop hook runs on every agent turn-end and must stay cheap.
+// the hooks run on every agent turn-end / file edit and must stay cheap.
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
 import net from 'node:net'
+import {
+  claimSession,
+  editedFileFromPayload,
+  pickLiveSession,
+  sessionsForEditedFile,
+  upsertHook,
+} from '../lib/hooks.js'
+
+const SESSIONS_DIR = path.join(os.homedir(), '.gloss', 'sessions')
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const argv = process.argv.slice(2)
@@ -83,44 +94,54 @@ function printSummary(r) {
 
 const truncate = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 
-// ---- gls hook stop ----------------------------------------------------------
-// Claude Code Stop hook: if a gloss live review is still open for this cwd, block
-// the stop and tell the agent to re-call review_markdown — making the turn loop
-// deterministic instead of relying on the model to remember.
+// ---- gls hook <stop|edit> ---------------------------------------------------
 async function runHook(args) {
-  if (args[0] !== 'stop') process.exit(0)
+  if (args[0] === 'stop') return runStopHook()
+  if (args[0] === 'edit') return runEditHook()
+  if (args[0] === 'claim') return runClaimHook()
+  process.exit(0)
+}
 
+async function readHookPayload() {
   let input = ''
   process.stdin.setEncoding('utf8')
   for await (const chunk of process.stdin) input += chunk
-  let data = {}
   try {
-    data = JSON.parse(input)
+    return JSON.parse(input)
   } catch {
-    /* no/garbled payload → allow stop */
+    return {} // no/garbled payload
   }
+}
+
+// Read and parse every session blob in SESSIONS_DIR, skipping unreadable ones.
+function readSessions() {
+  try {
+    return fs
+      .readdirSync(SESSIONS_DIR)
+      .filter((f) => f.endsWith('.json'))
+      .map((f) => {
+        try {
+          return JSON.parse(fs.readFileSync(path.join(SESSIONS_DIR, f), 'utf8'))
+        } catch {
+          return null
+        }
+      })
+      .filter(Boolean)
+  } catch {
+    return [] // no sessions dir
+  }
+}
+
+// Stop hook: if a gloss live review is still open for this cwd, block the stop
+// and tell the agent to re-call review_markdown — making the turn loop
+// deterministic instead of relying on the model to remember.
+async function runStopHook() {
+  const data = await readHookPayload()
   // Already nudged once and the agent stopped again → give up, avoid a loop.
   if (data.stop_hook_active) process.exit(0)
 
   const cwd = data.cwd || process.cwd()
-  const sessionsDir = path.join(os.homedir(), '.gloss', 'sessions')
-  let live = null
-  try {
-    for (const f of fs.readdirSync(sessionsDir)) {
-      if (!f.endsWith('.json')) continue
-      try {
-        const s = JSON.parse(fs.readFileSync(path.join(sessionsDir, f), 'utf8'))
-        if (s.status === 'open' && s.agentBacked && s.cwd === cwd) {
-          live = s
-          break
-        }
-      } catch {
-        /* skip unreadable blob */
-      }
-    }
-  } catch {
-    /* no sessions dir → allow stop */
-  }
+  const live = pickLiveSession(readSessions(), { cwd, sessionId: data.session_id })
 
   // Validate the server is actually alive (don't get stuck on a crashed review).
   if (live && (await portAlive(live.port))) {
@@ -136,6 +157,75 @@ async function runHook(args) {
     )
   }
   process.exit(0)
+}
+
+// PostToolUse (Edit|Write|MultiEdit|NotebookEdit) hook: when the agent edits the
+// file under review, bump that session's edit counter so gloss stages a deferred
+// reload + re-anchor on its next poll — the deterministic edit signal, instead of
+// gloss blind-polling the file's bytes. Never blocks; just records and exits.
+async function runEditHook() {
+  const data = await readHookPayload()
+  const raw = editedFileFromPayload(data)
+  if (raw) {
+    const cwd = data.cwd || process.cwd()
+    const editedFile = path.resolve(cwd, raw)
+    for (const s of sessionsForEditedFile(readSessions(), editedFile)) {
+      bumpEdits(s.id)
+    }
+  }
+  process.exit(0)
+}
+
+// PostToolUse (mcp__gloss__review_markdown) hook: a stdio MCP server can't learn
+// its own Claude session_id, so the session blob it wrote is "unclaimed". This
+// hook fires after each review_markdown call WITH the session_id and the file
+// path argument, so it stamps session_id onto the matching blob — giving the Stop
+// hook an exact, cwd-collision-proof key. Never blocks.
+async function runClaimHook() {
+  const data = await readHookPayload()
+  const raw = data?.tool_input?.path
+  const sessionId = data.session_id
+  if (raw && sessionId) {
+    const cwd = data.cwd || process.cwd()
+    const file = path.resolve(cwd, raw)
+    const target = claimSession(readSessions(), { cwd, file })
+    if (target && target.sessionId !== sessionId) stampSessionId(target.id, sessionId)
+  }
+  process.exit(0)
+}
+
+// Write session_id into ~/.gloss/sessions/{id}.json. Guard against resurrecting a
+// blob the review loop deleted (session ended) between our read and write; even
+// if one slips through, the Stop hook's portAlive check makes a stale blob inert.
+function stampSessionId(id, sessionId) {
+  const blobPath = path.join(SESSIONS_DIR, `${id}.json`)
+  try {
+    const s = JSON.parse(fs.readFileSync(blobPath, 'utf8'))
+    s.sessionId = sessionId
+    if (!fs.existsSync(blobPath)) return // ended after our read → don't recreate it
+    const tmp = `${blobPath}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n', 'utf8')
+    fs.renameSync(tmp, blobPath)
+  } catch {
+    /* blob gone or unreadable → nothing to claim */
+  }
+}
+
+// Increment the monotonic counter in ~/.gloss/sessions/{id}.edits (the hook is
+// its only writer; the dev server only reads it via /api/edits).
+function bumpEdits(id) {
+  const marker = path.join(SESSIONS_DIR, `${id}.edits`)
+  let n = 0
+  try {
+    n = parseInt(fs.readFileSync(marker, 'utf8'), 10) || 0
+  } catch {
+    /* no marker yet → start at 0 */
+  }
+  try {
+    fs.writeFileSync(marker, String(n + 1), 'utf8')
+  } catch {
+    /* best-effort: gloss falls back to periodic polling */
+  }
 }
 
 function portAlive(port) {
@@ -181,10 +271,14 @@ async function runSetup() {
     else warn.push('MCP registration skipped (install the `claude` CLI, then re-run): ' + serverPath)
   }
 
-  // 3. install the Stop hook into ~/.claude/settings.json
+  // 3. install the Stop + PostToolUse hooks into ~/.claude/settings.json
   try {
-    const added = installStopHook()
-    changes.push(added ? 'installed the Stop hook (~/.claude/settings.json)' : 'Stop hook already present')
+    const added = installHooks()
+    changes.push(
+      added.length
+        ? 'installed hooks (~/.claude/settings.json): ' + added.join(', ')
+        : 'all live-edit hooks already present',
+    )
   } catch (e) {
     warn.push('hook install failed: ' + e.message)
   }
@@ -196,25 +290,48 @@ async function runSetup() {
   process.exit(warn.length ? 1 : 0)
 }
 
-function installStopHook() {
+// Install the two live-edit hooks idempotently, returning the names of the ones
+// actually added (empty if both were already present).
+function installHooks() {
   const settingsPath = path.join(os.homedir(), '.claude', 'settings.json')
-  const command = `node ${path.join(appRoot, 'bin', 'gloss.js')} hook stop`
+  const bin = path.join(appRoot, 'bin', 'gloss.js')
   let settings = {}
   try {
     settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'))
   } catch {
     /* no settings yet → start fresh */
   }
-  settings.hooks = settings.hooks || {}
-  settings.hooks.Stop = settings.hooks.Stop || []
-  const present = settings.hooks.Stop.some((g) =>
-    (g.hooks || []).some((h) => typeof h.command === 'string' && h.command.includes('gloss.js hook stop')),
-  )
-  if (present) return false
-  settings.hooks.Stop.push({ hooks: [{ type: 'command', command }] })
-  fs.mkdirSync(path.dirname(settingsPath), { recursive: true })
-  fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n', 'utf8')
-  return true
+
+  const specs = [
+    { event: 'Stop', command: `node ${bin} hook stop`, marker: 'gloss.js hook stop', name: 'Stop' },
+    {
+      event: 'PostToolUse',
+      command: `node ${bin} hook edit`,
+      marker: 'gloss.js hook edit',
+      matcher: 'Edit|Write|MultiEdit|NotebookEdit',
+      name: 'PostToolUse(edit)',
+    },
+    {
+      event: 'PostToolUse',
+      command: `node ${bin} hook claim`,
+      marker: 'gloss.js hook claim',
+      matcher: 'mcp__gloss__review_markdown',
+      name: 'PostToolUse(claim)',
+    },
+  ]
+
+  const added = []
+  for (const spec of specs) {
+    const res = upsertHook(settings, spec)
+    settings = res.settings
+    if (res.added) added.push(spec.name)
+  }
+
+  if (added.length) {
+    fs.mkdirSync(path.dirname(settingsPath), { recursive: true })
+    fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n', 'utf8')
+  }
+  return added
 }
 
 // ---- gls [folder] (browse) --------------------------------------------------

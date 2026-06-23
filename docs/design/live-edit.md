@@ -1,6 +1,6 @@
 # Live edit mode — design
 
-Status: **draft — revised after review #1**
+Status: **implemented** (steps 1–5 + both hooks; see `bin/gloss.js`, `lib/hooks.js`)
 
 A way to make tactical updates to a `.md` file through an agent interaction,
 without triggering a full "Done reviewing" cycle.
@@ -89,9 +89,23 @@ prompt / CLAUDE.md.
   `{"decision":"block","reason":"gloss live-review open — call review_markdown to
   continue"}`, deterministically continuing the agent. Terminates cleanly when
   gloss marks the session done (guarded against runaway).
-- **`PostToolUse` (Edit|Write) hook — the edit signal.** When the agent edits the
-  file under review, the hook drops a marker in the gloss session dir, so gloss
-  stages the deferred reload + re-anchor without polling.
+- **`PostToolUse` (Edit|Write|MultiEdit|NotebookEdit) hook — the edit signal.**
+  When the agent edits the file under review, the hook (`gls hook edit`)
+  increments a per-session counter at `~/.gloss/sessions/{id}.edits`. The client
+  polls `/api/edits`; a bump is the deterministic "stage a reload + re-anchor"
+  trigger, so it doesn't depend on diffing the file's bytes each tick. If the
+  hook isn't installed the client still stages on a slower periodic content
+  re-read, so live edit degrades gracefully rather than breaking. This hook is
+  keyed on the **absolute edited-file path** (not cwd), so two reviews in one
+  directory never cross-fire on an edit.
+- **`PostToolUse` (`mcp__gloss__review_markdown`) hook — the session claim.** A
+  stdio MCP server can't learn its own Claude `session_id` (only
+  `CLAUDE_PROJECT_DIR`), so the blob it writes starts unclaimed. This hook
+  (`gls hook claim`) fires after each `review_markdown` call — where the payload
+  *does* carry `session_id` plus the file path argument — and stamps `session_id`
+  onto the matching blob. That gives the Stop hook an exact key, so two reviews in
+  one directory stop independently instead of one being held open by the other.
+  See "Session ↔ Stop-hook correlation" below.
 
 Honest limit: hooks **gate and inform; they can't act.** A hook can't call an MCP
 tool — only the agent can. So the *final* re-invocation is still the model's
@@ -105,19 +119,34 @@ Multiple live reviews can run at once across multiple Claude sessions, so sessio
 state is **per-session, never global**:
 
 - Each review writes `~/.gloss/sessions/{id}.json` (random `{id}`) holding
-  `{ status, file, cwd, port, pendingCritical }`. The **Done sentinel and
-  liveness are scoped to that `{id}`** — not the file's folder — so two reviews of
-  files in the same directory don't collide (today's `<dir>/.gloss-done` must move
-  under the session id).
-- The `Stop` hook reads the Claude session's `cwd` from stdin and force-continues
-  only if some `~/.gloss/sessions/*.json` is `open` with a matching `cwd`. The MCP
-  server is spawned per Claude session, so its `process.cwd()` matches.
+  `{ status, file, cwd, port, sessionId, pendingCritical }`. The **Done sentinel
+  and liveness are scoped to that `{id}`** — not the file's folder — so two reviews
+  of files in the same directory don't collide.
 
-**Known limit:** correlation is by `cwd`, so two Claude sessions in the *same*
-directory each running a review can't be told apart — the hook would nudge both.
-Exact correlation needs the Claude `session_id` in the gloss blob, which the MCP
-server doesn't natively receive; resolvable later via a `SessionStart` hook that
-records `{session_id → cwd}`, or if Claude exposes the id to MCP servers.
+### Session ↔ Stop-hook correlation
+
+The Stop hook must nudge *only* the Claude session whose review is open. It gets
+`session_id` and `cwd` on stdin; the gloss blob is the join target. Correlation is
+two-tier:
+
+1. **Exact (`session_id`).** A stdio MCP server can't read its own Claude
+   `session_id` — only `CLAUDE_PROJECT_DIR` — so the blob it writes starts with
+   `sessionId: null`. The `claim` PostToolUse hook (which fires on the
+   `review_markdown` call *with* `session_id` + the file path) stamps it onto the
+   blob. The Stop hook then matches `s.sessionId === session_id`. A blob claimed by
+   a *different* session is never matched, so **two reviews in one directory stop
+   independently** — the original cwd-collision limit is resolved.
+2. **Fallback (`cwd`, unclaimed only).** Before the claim lands (a tiny window —
+   the claim fires on the first `review_markdown` *return*, and the Stop hook only
+   fires after a return), or if the claim hook isn't installed, the Stop hook
+   matches an *unclaimed* open blob in the same `cwd`. This is the original v1
+   behavior, preserved as graceful degradation.
+
+The claim hook keys on the **absolute reviewed-file path** in addition to `cwd`,
+so even two sessions reviewing *different* files in one directory are stamped
+correctly. The lone residual ambiguity — two sessions reviewing the *same* file
+in the *same* directory at once — is left as-is (genuinely pathological), and the
+Stop hook's `portAlive` check keeps any stale blob inert regardless.
 
 ## First-run onboarding
 
@@ -218,9 +247,19 @@ notes as a `HEADLESS_COMMENT>` line.
 - **Acceptance:** auto-resolve on agent completion; verify at apply time and
   re-fire a critical if wrong. No required per-comment acceptance.
 
+## Resolved since review #1
+
+- **`Stop`-hook ↔ Claude-session correlation under a shared `cwd`** — RESOLVED.
+  Spike outcome: hooks receive `session_id` on stdin, but a stdio MCP server gets
+  no session identity (only `CLAUDE_PROJECT_DIR`). So the join is done by the
+  `claim` PostToolUse hook stamping `session_id` onto the blob; the Stop hook then
+  correlates exactly. See "Session ↔ Stop-hook correlation." Two reviews in one
+  directory now stop independently.
+
 ## Open questions
 
-- `Stop`-hook ↔ Claude-session correlation when two sessions share a `cwd`
-  (cwd-keying is the v1; `session_id` would make it exact).
-- Whether Claude exposes a `session_id` to MCP servers / hooks we can use for
-  precise correlation — worth a spike before building the hook.
+- Two sessions reviewing the *exact same file* in the *same directory*
+  simultaneously still can't be told apart (both blobs share `cwd` + `file`). This
+  is pathological enough to leave; `portAlive` keeps stale blobs inert. A
+  `SessionStart`-recorded `{session_id → transcript_path}` map could close it if it
+  ever matters.

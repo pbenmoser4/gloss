@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from 'react'
+
 function relTime(iso) {
   const then = new Date(iso).getTime()
   if (Number.isNaN(then)) return ''
@@ -29,11 +31,54 @@ export default function CommentCard({
   onResolve,
   onDelete,
   onSetStatus,
+  onEdit,
 }) {
   const c = comment
   const status = c.status || 'saved'
   const queued = status === 'queued'
   const working = status === 'working'
+  // Open comments are editable; a resolved or in-flight (queued/working) comment
+  // is not — editing one the agent is about to act on, or already did, is racy.
+  const editable = !c.resolved && status === 'saved'
+
+  const [editing, setEditing] = useState(false)
+  const [body, setBody] = useState(c.body)
+  const editRef = useRef(null)
+
+  // Drop out of edit mode if the comment leaves the open state under us (e.g. it
+  // gets "sent now" or resolved by another action), so we never strand an editor.
+  useEffect(() => {
+    if (!editable) setEditing(false)
+  }, [editable])
+
+  useEffect(() => {
+    if (editing) editRef.current?.focus({ preventScroll: true })
+  }, [editing])
+
+  const startEdit = (e) => {
+    e.stopPropagation()
+    setBody(c.body)
+    setEditing(true)
+    onActivate(c)
+  }
+  const cancelEdit = () => {
+    setBody(c.body)
+    setEditing(false)
+  }
+  const saveEdit = () => {
+    const next = body.trim()
+    if (next && next !== c.body) onEdit(c, next)
+    setEditing(false)
+  }
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      cancelEdit()
+    } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault()
+      saveEdit()
+    }
+  }
 
   return (
     <div
@@ -56,11 +101,25 @@ export default function CommentCard({
         </span>
         <span className="card-author">You</span>
         <span className="card-time">{relTime(c.createdAt)}</span>
+        {c.editedAt && !c.resolved && <span className="card-time">· edited</span>}
         {c.resolved && <span className="card-resolved-tag">Resolved</span>}
       </div>
 
       <div className="card-quote">{c.quote}</div>
-      <p className="card-body">{c.body}</p>
+
+      {editing ? (
+        <textarea
+          ref={editRef}
+          className="card-edit"
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          onKeyDown={onKeyDown}
+          onClick={(e) => e.stopPropagation()}
+          rows={3}
+        />
+      ) : (
+        <p className="card-body">{c.body}</p>
+      )}
 
       {working && <div className="queue-badge working">⟳ working…</div>}
       {queued && (
@@ -70,49 +129,66 @@ export default function CommentCard({
         </div>
       )}
 
-      <div className="card-actions">
-        {agentBacked && !c.resolved && status === 'saved' && (
-          <button
-            className="card-action send"
-            title="Queue this comment for the agent to edit now"
-            onClick={(e) => {
-              e.stopPropagation()
-              onSetStatus(c, 'queued')
-            }}
-          >
-            ⚡ Send now
+      {editing ? (
+        <div className="card-actions draft-actions">
+          <span className="hint">⌘↵ to save · Esc to cancel</span>
+          <button className="ghost" onMouseDown={(e) => e.preventDefault()} onClick={cancelEdit}>
+            Cancel
           </button>
-        )}
-        {queued && (
+          <button className="primary" disabled={!body.trim()} onClick={saveEdit}>
+            Save
+          </button>
+        </div>
+      ) : (
+        <div className="card-actions">
+          {agentBacked && editable && (
+            <button
+              className="card-action send"
+              title="Queue this comment for the agent to edit now"
+              onClick={(e) => {
+                e.stopPropagation()
+                onSetStatus(c, 'queued')
+              }}
+            >
+              ⚡ Send now
+            </button>
+          )}
+          {queued && (
+            <button
+              className="card-action"
+              onClick={(e) => {
+                e.stopPropagation()
+                onSetStatus(c, 'saved')
+              }}
+            >
+              Cancel send
+            </button>
+          )}
+          {editable && (
+            <button className="card-action" onClick={startEdit}>
+              Edit
+            </button>
+          )}
           <button
             className="card-action"
             onClick={(e) => {
               e.stopPropagation()
-              onSetStatus(c, 'saved')
+              onResolve(c)
             }}
           >
-            Cancel send
+            {c.resolved ? 'Reopen' : 'Resolve'}
           </button>
-        )}
-        <button
-          className="card-action"
-          onClick={(e) => {
-            e.stopPropagation()
-            onResolve(c)
-          }}
-        >
-          {c.resolved ? 'Reopen' : 'Resolve'}
-        </button>
-        <button
-          className="card-action danger"
-          onClick={(e) => {
-            e.stopPropagation()
-            onDelete(c)
-          }}
-        >
-          Delete
-        </button>
-      </div>
+          <button
+            className="card-action danger"
+            onClick={(e) => {
+              e.stopPropagation()
+              onDelete(c)
+            }}
+          >
+            Delete
+          </button>
+        </div>
+      )}
     </div>
   )
 }

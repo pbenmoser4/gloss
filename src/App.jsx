@@ -13,7 +13,8 @@ import {
   scrollToOffset,
   selectionRect,
 } from './anchoring'
-import { fetchComments, fetchFile, fetchList, fetchSession, markDone, saveComments } from './api'
+import { fetchComments, fetchEdits, fetchFile, fetchList, fetchSession, markDone, saveComments } from './api'
+import { appendOrphansToNotes, reanchorComments } from './reanchor'
 import CommentGutter from './components/CommentGutter'
 import NotesEditor from './components/NotesEditor'
 import SelectionToolbar from './components/SelectionToolbar'
@@ -64,6 +65,8 @@ export default function App() {
   notesRef.current = notes
   const notesTimer = useRef(null)
   const lastWriteRef = useRef(0) // throttle status polling right after a local write
+  const editsRevRef = useRef(0) // last PostToolUse edit counter we staged against
+  const pollTickRef = useRef(0) // counts ticks for the periodic content fallback
   // Where the caret should land after a comment composer closes (the anchor of
   // the text being commented on), so saving doesn't dump the caret at the top.
   const pendingCaret = useRef(null)
@@ -247,17 +250,28 @@ export default function App() {
 
   // In an agent-backed session the dispatch loop flips comment statuses
   // (queued → working → done) in the file, and the agent edits the .md itself.
-  // Poll both: reflect status changes live, and STAGE (not auto-apply) any new
-  // file content so the reader isn't yanked mid-read. Skip right after a local
-  // write so we never overwrite the user's change.
+  // Each tick reflects status changes live. Content is re-read (and STAGED, not
+  // auto-applied, so the reader isn't yanked mid-read) when the PostToolUse hook
+  // bumps the edit counter — the deterministic signal — or, as a fallback for
+  // sessions without the hook installed, every FALLBACK_TICKS ticks regardless.
+  // Skip right after a local write so we never overwrite the user's change.
+  const FALLBACK_TICKS = 5
   useEffect(() => {
     if (!filePath || !agentBacked) return
     const t = setInterval(async () => {
       if (Date.now() - lastWriteRef.current < 1200) return
       try {
-        const [f, c] = await Promise.all([fetchFile(filePath), fetchComments(filePath)])
+        const c = await fetchComments(filePath)
         const next = c.comments || []
         setComments((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+
+        const { rev } = await fetchEdits().catch(() => ({ rev: editsRevRef.current }))
+        const edited = rev !== editsRevRef.current
+        editsRevRef.current = rev
+        pollTickRef.current = (pollTickRef.current + 1) % FALLBACK_TICKS
+        if (!edited && pollTickRef.current !== 0) return
+
+        const f = await fetchFile(filePath)
         const fresh = f.content
         if (fresh !== contentRef.current && fresh !== pendingContentRef.current) {
           pendingContentRef.current = fresh
@@ -289,36 +303,13 @@ export default function App() {
     const docEl = docRef.current
     if (!docEl) return
     const full = docEl.textContent || ''
-    const survivors = []
-    const orphans = []
-    for (const c of comments) {
-      // Keep resolved and in-flight (working/done) comments as-is — never orphan
-      // a comment that's mid-dispatch just because the agent edited its quote.
-      if (c.resolved || c.status === 'working' || c.status === 'done') {
-        survivors.push(c)
-        continue
-      }
-      const first = c.quote ? full.indexOf(c.quote) : -1
-      const unique = first !== -1 && full.indexOf(c.quote, first + 1) === -1
-      if (unique) {
-        survivors.push({ ...c, anchor: { start: first, end: first + c.quote.length } })
-      } else {
-        orphans.push(`HEADLESS_COMMENT> ${c.quote}: ${c.body}`)
-      }
-    }
-
     const queueId = queueAfterApplyRef.current
     queueAfterApplyRef.current = null
-    let nextComments = survivors
-    if (queueId) {
-      nextComments = survivors.map((c) =>
-        c.id === queueId ? { ...c, status: 'queued', queuedAt: new Date().toISOString() } : c,
-      )
-    }
+    const { comments: nextComments, orphans } = reanchorComments(comments, full, { queueId })
 
     let nextNotes = notesRef.current
     if (orphans.length) {
-      nextNotes = (nextNotes ? nextNotes + '\n\n' : '') + orphans.join('\n')
+      nextNotes = appendOrphansToNotes(nextNotes, orphans)
       setNotes(nextNotes)
       setNotesKey((k) => k + 1) // remount the notes editor to show the appended lines
     }
@@ -478,6 +469,12 @@ export default function App() {
   const resolveComment = (c) =>
     persist(comments.map((x) => (x.id === c.id ? { ...x, resolved: !x.resolved } : x)))
   const deleteComment = (c) => persist(comments.filter((x) => x.id !== c.id))
+  const editComment = (c, body) =>
+    persist(
+      comments.map((x) =>
+        x.id === c.id ? { ...x, body, editedAt: new Date().toISOString() } : x,
+      ),
+    )
 
   // Two-tier comments: "send now" queues a comment for the agent; the dispatch
   // loop flips queued → working → done. `queuedAt` keeps the order.
@@ -698,6 +695,7 @@ export default function App() {
                 onResolve={resolveComment}
                 onDelete={deleteComment}
                 onSetStatus={setCommentStatus}
+                onEdit={editComment}
                 onSaveDraft={saveDraft}
                 onCancelDraft={() => setDraft(null)}
               />

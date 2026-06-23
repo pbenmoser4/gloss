@@ -38,8 +38,10 @@ npm install && npm run setup
 
 `npm run setup` is idempotent and does everything in one go: links the **`gls`**
 command onto your `PATH`, registers the MCP server (`claude mcp add`, user
-scope), and installs the **Stop hook** that keeps live-edit turns looping. It
-reports exactly what it changed. (Run it again any time; it won't duplicate.)
+scope), and installs the **Stop + PostToolUse hooks** that keep live-edit turns
+looping, signal the UI when the agent edits, and correlate each review to its
+Claude session. It reports exactly what it changed. (Run it again any time; it
+won't duplicate.)
 
 ## Use
 

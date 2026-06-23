@@ -106,6 +106,7 @@ Comments for `notes.md` are written to `notes.comments.json` in the same folder:
       "quote": "the exact text that was highlighted",
       "body": "the user's comment",
       "resolved": false,
+      "status": "saved",
       "createdAt": "2026-06-15T12:00:00.000Z"
     }
   ]
@@ -117,6 +118,13 @@ Comments for `notes.md` are written to `notes.comments.json` in the same folder:
 read each `quote` + `body`, and revise the source `.md` accordingly. The
 optional `notes` field holds freeform markdown the reviewer wrote in the Notes
 panel — general feedback that isn't anchored to a specific passage.
+
+Each comment also carries some optional bookkeeping fields you can usually
+ignore when just reading feedback: `status` is the live-edit lifecycle —
+`"saved"` (the default, a normal batch comment), then `"queued"` → `"working"`
+→ `"done"` as a "send now" comment is dispatched to the agent (with a
+`queuedAt` timestamp); `editedAt` is set if the reviewer amended the body after
+first writing it.
 
 ## MCP server (LLM-driven review)
 

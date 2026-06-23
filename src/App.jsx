@@ -90,6 +90,13 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop)
   }, [])
 
+  // Name the tab after the doc under review (the folder picker keeps plain
+  // "gloss"), so multiple open reviews are tellable apart.
+  useEffect(() => {
+    const name = filePath ? filePath.split('/').pop() : null
+    document.title = name ? `${name} · gloss` : 'gloss'
+  }, [filePath])
+
   // Is there a calling agent (MCP session)? Gates the "send now" affordance.
   useEffect(() => {
     fetchSession()

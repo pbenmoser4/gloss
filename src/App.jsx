@@ -124,6 +124,10 @@ export default function App() {
         setContent(f.content)
         setComments(c.comments || [])
         setNotes(c.notes || '')
+        // The file may have changed since these comments were written (e.g. the
+        // agent revised it between sessions), so their stored offsets can be
+        // stale. Re-anchor against the freshly loaded text before painting.
+        reanchorRef.current = true
       })
       .catch((e) => !cancelled && setError(String(e.message || e)))
       .finally(() => !cancelled && setLoading(false))
@@ -299,13 +303,24 @@ export default function App() {
   // into notes as a HEADLESS_COMMENT line (fail-loud — never silently wrong).
   useLayoutEffect(() => {
     if (!reanchorRef.current) return
-    reanchorRef.current = false
     const docEl = docRef.current
+    // On a fresh load the doc isn't mounted until `loading` flips false; keep the
+    // flag and retry on that render (loading is in the deps) rather than dropping
+    // the pass against an empty container.
     if (!docEl) return
+    reanchorRef.current = false
     const full = docEl.textContent || ''
     const queueId = queueAfterApplyRef.current
     queueAfterApplyRef.current = null
     const { comments: nextComments, orphans } = reanchorComments(comments, full, { queueId })
+
+    // Idempotent: if nothing moved or orphaned (e.g. opening an unchanged file),
+    // don't churn state or rewrite the file.
+    const changed =
+      orphans.length > 0 ||
+      nextComments.length !== comments.length ||
+      nextComments.some((c, i) => c !== comments[i])
+    if (!changed) return
 
     let nextNotes = notesRef.current
     if (orphans.length) {
@@ -319,7 +334,7 @@ export default function App() {
     // otherwise the background status-poll re-reads the file's pre-edit anchor
     // and clobbers the correction, so the highlight drifts.
     writeDoc({ comments: nextComments, notes: nextNotes })
-  }, [content])
+  }, [content, loading])
 
   const persist = (next) => {
     setComments(next)

@@ -28,6 +28,16 @@ export function reanchorComments(comments, fullText, { queueId = null, now } = {
       survivors.push(c)
       continue
     }
+    // Fast path: the stored offsets still cover the exact quote, so this region
+    // didn't move — keep them as-is. This is what makes re-anchoring safe to run
+    // on every open (idempotent) and correct for a non-unique quote whose
+    // position is unchanged: without it, a quote that appears twice would be
+    // treated as ambiguous and orphaned even though its anchor was still right.
+    const a = c.anchor || {}
+    if (c.quote && fullText.slice(a.start, a.end) === c.quote) {
+      survivors.push(c)
+      continue
+    }
     const first = c.quote ? fullText.indexOf(c.quote) : -1
     const unique = first !== -1 && fullText.indexOf(c.quote, first + 1) === -1
     if (unique) {

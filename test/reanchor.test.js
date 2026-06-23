@@ -20,6 +20,31 @@ test('a quote whose text moved gets updated offsets, not the stale ones', () => 
   assert.equal(comments[0].anchor.start, doc.indexOf('target line'))
 })
 
+test('a non-unique quote is kept when its stored offset still covers it (no false orphan)', () => {
+  // "dup" appears twice; the comment is anchored to the SECOND one. Re-anchoring
+  // an unchanged file must not orphan it as "ambiguous" — the offset is valid.
+  const doc = 'dup here and dup there'
+  const second = c({ id: 's', quote: 'dup', anchor: { start: 13, end: 16 } })
+  const { comments, orphans } = reanchorComments([second], doc)
+  assert.equal(orphans.length, 0)
+  assert.deepEqual(comments[0].anchor, { start: 13, end: 16 })
+})
+
+test('an unchanged comment is returned by identity, so callers can skip rewrites', () => {
+  const input = [c({ quote: 'keep', anchor: { start: 0, end: 4 } })]
+  const { comments } = reanchorComments(input, 'keep going')
+  assert.equal(comments[0], input[0]) // same reference — nothing changed
+})
+
+test('a stale stored offset (region moved) still relocates by unique quote', () => {
+  // Offset 0–11 no longer covers the quote after a prepend → must re-locate.
+  const input = [c({ quote: 'target line', anchor: { start: 0, end: 11 } })]
+  const doc = 'NEW PREAMBLE\nthe target line'
+  const { comments, orphans } = reanchorComments(input, doc)
+  assert.equal(orphans.length, 0)
+  assert.equal(comments[0].anchor.start, doc.indexOf('target line'))
+})
+
 test('missing quote is orphaned to a HEADLESS_COMMENT line and dropped from comments', () => {
   const { comments, orphans } = reanchorComments(
     [c({ quote: 'gone', body: 'fix this' })],

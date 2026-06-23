@@ -134,10 +134,12 @@ humans, scripts, or shell-only agents. The tool:
    and the comments-file path,
 5. spins the UI back down.
 
-Register it once, globally (available in every project):
+`npm run setup` already registers this for you (with the correct absolute path).
+To do it by hand instead, register it once, globally (available in every
+project) — from the gloss repo root:
 
 ```bash
-claude mcp add --scope user gloss -- node /Users/percivalmoser/dev/projects/gloss/mcp/server.js
+claude mcp add --scope user gloss -- node "$(pwd)/mcp/server.js"
 ```
 
 Scopes: `--scope user` = all projects (recommended) · `--scope project` =

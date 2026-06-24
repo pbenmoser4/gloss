@@ -4,6 +4,7 @@
 //   gls [folder] [--port N] [--no-open]        browse & comment on every .md
 //   gls review <file.md> [--json] ...          block on a single-file review
 //   gls resolve <file.md> <id...> [--json]     mark comments resolved (agent-facing)
+//   gls list [--json]                          view / close open review sessions
 //   gls setup                                  link + register MCP + install hooks
 //   gls hook stop                              (internal) the Stop hook
 //   gls hook edit                              (internal) PostToolUse edit signal
@@ -31,6 +32,7 @@ const argv = process.argv.slice(2)
 
 if (argv[0] === 'review') await runReview(argv.slice(1))
 else if (argv[0] === 'resolve') await runResolve(argv.slice(1))
+else if (argv[0] === 'list') await runList(argv.slice(1))
 else if (argv[0] === 'hook') await runHook(argv.slice(1))
 else if (argv[0] === 'setup') await runSetup()
 else await runBrowse(argv)
@@ -125,6 +127,133 @@ async function runResolve(args) {
       `Resolved ${r.resolved} of ${r.requested} requested in ${path.basename(r.commentsPath)}`,
     )
   process.exit(0)
+}
+
+// ---- gls list ---------------------------------------------------------------
+// View every open review session and close them out. Interactive (arrow-driven)
+// on a TTY; a plain/JSON dump otherwise so scripts and agents can read it too.
+async function runList(args) {
+  if (args.includes('-h') || args.includes('--help')) {
+    console.log('Usage: gls list [--json]    view / close open gloss review sessions')
+    process.exit(0)
+  }
+  const json = args.includes('--json')
+  const { listSessions, closeSession, formatRow } = await import('../lib/sessions.js')
+  const sessions = await listSessions()
+
+  if (json) {
+    process.stdout.write(JSON.stringify(sessions, null, 2) + '\n')
+    process.exit(0)
+  }
+  if (!process.stdout.isTTY) {
+    if (!sessions.length) console.log('No open gloss sessions.')
+    else for (const s of sessions) console.log(formatRow(s, { width: 100 }))
+    process.exit(0)
+  }
+  if (!sessions.length) {
+    console.log('No open gloss sessions.')
+    process.exit(0)
+  }
+  await interactiveSessions({ listSessions, closeSession, formatRow })
+  process.exit(0)
+}
+
+// Raw-mode list: ↑/↓ move · x/Enter close · r refresh · q quit. Uses Node's
+// built-in keypress events (no deps), the alternate screen buffer (so scrollback
+// is preserved), and a hidden cursor — all restored on exit.
+async function interactiveSessions({ listSessions, closeSession, formatRow }) {
+  const readline = await import('node:readline')
+  const out = process.stdout
+  const stdin = process.stdin
+
+  let sessions = await listSessions()
+  let sel = 0
+  let status = ''
+  let confirming = null // a live session awaiting y/N
+
+  readline.emitKeypressEvents(stdin)
+  if (stdin.isTTY) stdin.setRawMode(true)
+  out.write('\x1b[?1049h\x1b[?25l') // enter alt screen, hide cursor
+  const cleanup = () => {
+    out.write('\x1b[?25h\x1b[?1049l') // restore cursor + screen
+    if (stdin.isTTY) stdin.setRawMode(false)
+    stdin.pause()
+  }
+
+  const render = () => {
+    const cols = out.columns || 80
+    const lines = ['\x1b[1mgloss sessions\x1b[0m  \x1b[2m↑/↓ move · x close · r refresh · q quit\x1b[0m', '']
+    if (!sessions.length) {
+      lines.push('  \x1b[2m(no open sessions)\x1b[0m')
+    } else {
+      sessions.forEach((s, i) => {
+        const row = formatRow(s, { width: cols - 4 })
+        lines.push(i === sel ? `\x1b[7m> ${row} \x1b[0m` : `  ${row}`)
+      })
+    }
+    lines.push('')
+    if (confirming) {
+      lines.push(`\x1b[33mClose active review of ${path.basename(confirming.file || '?')}? [y/N]\x1b[0m`)
+    } else if (status) {
+      lines.push(`\x1b[2m${status}\x1b[0m`)
+    }
+    out.write('\x1b[2J\x1b[H' + lines.join('\r\n'))
+  }
+
+  const refresh = async () => {
+    sessions = await listSessions()
+    if (sel >= sessions.length) sel = Math.max(0, sessions.length - 1)
+  }
+
+  // Optimistically drop a just-closed session so it vanishes immediately; a
+  // later refresh (or the owner reaping it) confirms.
+  const drop = (id) => {
+    sessions = sessions.filter((s) => s.id !== id)
+    if (sel >= sessions.length) sel = Math.max(0, sessions.length - 1)
+  }
+
+  render()
+  await new Promise((resolve) => {
+    const onKey = async (_str, key) => {
+      if (!key) return
+      if (confirming) {
+        if (key.name === 'y') {
+          const r = closeSession(confirming)
+          status = `${r === 'closing' ? 'Closing' : 'Reaped'} ${path.basename(confirming.file || '?')}`
+          drop(confirming.id)
+        } else {
+          status = 'Cancelled'
+        }
+        confirming = null
+        return render()
+      }
+      const n = key.name
+      if (n === 'q' || n === 'escape' || (key.ctrl && n === 'c')) {
+        cleanup()
+        stdin.off('keypress', onKey)
+        return resolve()
+      }
+      if (n === 'up' || n === 'k') sel = Math.max(0, sel - 1)
+      else if (n === 'down' || n === 'j') sel = Math.min(sessions.length - 1, sel + 1)
+      else if (n === 'r') {
+        await refresh()
+        status = 'Refreshed'
+      } else if (n === 'x' || n === 'return') {
+        const s = sessions[sel]
+        if (s && s.alive) {
+          confirming = s // live → confirm first
+        } else if (s) {
+          closeSession(s)
+          status = `Reaped ${path.basename(s.file || '?')}`
+          drop(s.id)
+        }
+      } else {
+        return
+      }
+      render()
+    }
+    stdin.on('keypress', onKey)
+  })
 }
 
 // ---- gls hook <stop|edit> ---------------------------------------------------
@@ -399,6 +528,7 @@ async function runBrowse(args) {
       console.log('  gls [folder] [--port N] [--no-open]      browse & comment')
       console.log('  gls review <file.md> [--json] [--no-open] [--timeout MS]')
       console.log('  gls resolve <file.md> <id...> [--json]   mark comments resolved')
+      console.log('  gls list [--json]                        view / close open sessions')
       console.log('  gls setup                                link + register MCP + hooks')
       process.exit(0)
     } else if (!a.startsWith('-')) folder = a

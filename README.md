@@ -90,6 +90,21 @@ http://localhost:5173/?path=/absolute/path/to/file.md
 
 Or just run `npm run dev` and pass `?path=...` yourself.
 
+### `gls list` — manage open sessions
+
+See every open review across all projects and close them out:
+
+```bash
+gls list            # interactive: ↑/↓ move · x close · r refresh · q quit
+gls list --json     # machine-readable dump (also used when piped)
+```
+
+Each row shows the file, whether the owning process is **●live** or an
+**○orphan** (left behind by a crashed session), and its age. Closing a live
+review ends it gracefully — exactly like clicking **Done**, so its agent gets a
+normal `mode:"done"`; orphans are just reaped. Handy when a review is stuck or
+you've lost track of what's running.
+
 ## The comments file (LLM-facing contract)
 
 Comments for `notes.md` are written to `notes.comments.json` in the same folder:

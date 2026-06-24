@@ -176,20 +176,37 @@ async function runStopHook() {
   const cwd = data.cwd || process.cwd()
   const live = pickLiveSession(readSessions(), { cwd, sessionId: data.session_id })
 
-  // Validate the server is actually alive (don't get stuck on a crashed review).
-  if (live && (await portAlive(live.port))) {
-    process.stdout.write(
-      JSON.stringify({
-        decision: 'block',
-        reason:
-          'A gloss live review is still open for this directory. Call the ' +
-          'review_markdown tool with the reviewed file path to continue: if it ' +
-          'returns mode:"critical", make the edit the comment asks for and re-call ' +
-          'review_markdown; repeat until it returns mode:"done".',
-      }),
-    )
+  if (live) {
+    if (await portAlive(live.port)) {
+      process.stdout.write(
+        JSON.stringify({
+          decision: 'block',
+          reason:
+            'A gloss live review is still open for this directory. Call the ' +
+            'review_markdown tool with the reviewed file path to continue: if it ' +
+            'returns mode:"critical", make the edit the comment asks for and re-call ' +
+            'review_markdown; repeat until it returns mode:"done".',
+        }),
+      )
+    } else {
+      // The server is gone but the blob lingers (a crashed or hard-killed
+      // session that never cleaned up). Reap it so it can't keep matching — and
+      // re-opening — on every future turn. Self-heals leaks the graceful exit
+      // path in the MCP server can't catch (e.g. SIGKILL).
+      reapSession(live.id)
+    }
   }
   process.exit(0)
+}
+
+function reapSession(id) {
+  for (const ext of ['json', 'done', 'edits']) {
+    try {
+      fs.rmSync(path.join(SESSIONS_DIR, `${id}.${ext}`), { force: true })
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
 }
 
 // PostToolUse (Edit|Write|MultiEdit|NotebookEdit) hook: when the agent edits the

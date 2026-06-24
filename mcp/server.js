@@ -13,7 +13,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { resolveComments, reviewMarkdown } from '../lib/review.js'
+import { closeAllSessions, resolveComments, reviewMarkdown } from '../lib/review.js'
 
 async function main() {
   const mcp = new McpServer({ name: 'gloss', version: '0.1.0' })
@@ -62,6 +62,26 @@ async function main() {
   )
 
   await mcp.connect(new StdioServerTransport())
+
+  // Reap any open review on shutdown so a closing Claude session can't leak an
+  // orphan vite server + session blob (which a future Stop hook would re-open by
+  // cwd match). The common path is the parent closing our stdin on session end;
+  // an open review's vite server otherwise keeps this process alive indefinitely.
+  let shuttingDown = false
+  const shutdown = async (code) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    try {
+      await closeAllSessions()
+    } catch {
+      /* best-effort */
+    }
+    process.exit(code)
+  }
+  process.stdin.on('end', () => shutdown(0))
+  process.stdin.on('close', () => shutdown(0))
+  process.on('SIGINT', () => shutdown(130))
+  process.on('SIGTERM', () => shutdown(143))
 }
 
 // Only start the server when run directly (not when imported by a test).

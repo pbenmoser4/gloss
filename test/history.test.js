@@ -117,6 +117,31 @@ test('revertChangeSet reports skipped hunks and writes nothing when none apply',
   await fs.rm(dir, { recursive: true, force: true })
 })
 
+test('reverting a reversion collapses the revert record — the log never grows on toggles', async () => {
+  const { dir, md } = await fixture(doc('a', 'OLD'))
+  const s0 = await snapshotDoc(md, 'session-open', { now: () => 1000 })
+  await fs.writeFile(md, doc('a', 'NEW'))
+  const s1 = await snapshotDoc(md, 'agent-edit', { now: () => 2000 })
+
+  // Revert the agent edit → a revert record is appended (agent-edit survives).
+  const r1 = await revertChangeSet(md, s0.id, s1.id)
+  assert.equal(r1.collapsed, undefined)
+  let list = await listSnapshots(md)
+  assert.deepEqual(list.map((s) => s.reason), ['revert', 'agent-edit', 'session-open'])
+
+  // Revert the reversion → back to NEW, and the revert record disappears.
+  const r2 = await revertChangeSet(md, s1.id, list[0].id)
+  assert.equal(r2.collapsed, true)
+  assert.equal(await fs.readFile(md, 'utf8'), doc('a', 'NEW'))
+  list = await listSnapshots(md)
+  assert.deepEqual(list.map((s) => s.reason), ['agent-edit', 'session-open'])
+
+  // Toggle again: the log oscillates between 2 and 3 entries, never grows.
+  await revertChangeSet(md, s0.id, s1.id)
+  assert.equal((await listSnapshots(md)).length, 3)
+  await fs.rm(dir, { recursive: true, force: true })
+})
+
 test('clearHistory removes the store and empty .gloss husks', async () => {
   const { dir, md } = await fixture('x')
   await snapshotDoc(md, 'session-open', { now: () => 1000 })

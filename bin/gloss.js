@@ -96,7 +96,12 @@ function printSummary(r) {
   console.log(`\nSaved to ${r.commentsPath}\n`)
 }
 
-const truncate = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
+// Function declaration (not a const) so it's hoisted: the top-level await above
+// runs the whole review before module evaluation would reach a const on this
+// line, and printSummary would hit the temporal dead zone.
+function truncate(s, n) {
+  return s.length > n ? s.slice(0, n - 1) + '…' : s
+}
 
 // ---- gls resolve <file> <id...> ---------------------------------------------
 // CLI twin of the MCP `resolve_comments` tool: mark addressed comments resolved.

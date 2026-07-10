@@ -26,17 +26,21 @@ export default function CommentCard({
   hovered,
   agentBacked,
   queue,
+  reattaching,
   onActivate,
   onHover,
   onResolve,
   onDelete,
   onSetStatus,
   onEdit,
+  onReattach,
+  onCancelReattach,
 }) {
   const c = comment
   const status = c.status || 'saved'
   const queued = status === 'queued'
   const working = status === 'working'
+  const orphaned = !!c.orphaned && !c.resolved
   // Open comments are editable; a resolved or in-flight (queued/working) comment
   // is not — editing one the agent is about to act on, or already did, is racy.
   const editable = !c.resolved && status === 'saved'
@@ -88,6 +92,7 @@ export default function CommentCard({
         hovered && 'hovered',
         c.resolved && 'resolved',
         (queued || working) && 'queued',
+        orphaned && 'orphaned',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -103,6 +108,7 @@ export default function CommentCard({
         <span className="card-time">{relTime(c.createdAt)}</span>
         {c.editedAt && !c.resolved && <span className="card-time">· edited</span>}
         {c.resolved && <span className="card-resolved-tag">Resolved</span>}
+        {orphaned && <span className="card-orphan-tag">Unanchored</span>}
       </div>
 
       <div className="card-quote">{c.quote}</div>
@@ -139,8 +145,33 @@ export default function CommentCard({
             Save
           </button>
         </div>
+      ) : reattaching ? (
+        <div className="card-actions draft-actions">
+          <span className="hint">Select text in the document, then click “Re-attach here”</span>
+          <button
+            className="ghost"
+            onClick={(e) => {
+              e.stopPropagation()
+              onCancelReattach?.()
+            }}
+          >
+            Cancel
+          </button>
+        </div>
       ) : (
         <div className="card-actions">
+          {orphaned && editable && onReattach && (
+            <button
+              className="card-action reattach"
+              title="Pick a new place in the document for this comment"
+              onClick={(e) => {
+                e.stopPropagation()
+                onReattach(c)
+              }}
+            >
+              📌 Re-attach
+            </button>
+          )}
           {agentBacked && editable && (
             <button
               className="card-action send"

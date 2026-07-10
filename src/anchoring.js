@@ -78,7 +78,7 @@ export function applyHighlights(container, comments, emphasizedIds = [], draft =
   const base = []
   const active = []
   for (const c of comments) {
-    if (c.resolved) continue
+    if (c.resolved || c.orphaned) continue // orphaned offsets are stale — never paint them
     const r = rangeFromOffsets(container, c.anchor.start, c.anchor.end)
     if (!r) continue
     ;(emphasized.has(c.id) ? active : base).push(r)

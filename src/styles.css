@@ -335,6 +335,73 @@ body {
   background: rgba(217, 119, 6, 0.12);
   color: #92400e;
 }
+
+/* ---- unanchored (orphaned) comments — quote text no longer in the doc ---- */
+.orphan-section {
+  position: relative; /* in-flow: occupies the top of the gutter; anchored cards are floored below it */
+  padding-bottom: 0.25rem;
+}
+.orphan-section .card {
+  margin-bottom: 12px;
+}
+.orphan-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  width: 100%;
+  margin: 0.35rem 0 0.6rem;
+  padding: 0.1rem 0.2rem;
+  background: none;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #b45309;
+  border-radius: 6px;
+}
+.orphan-head:hover {
+  background: rgba(217, 119, 6, 0.08);
+}
+.orphan-chevron {
+  font-size: 0.66rem;
+  color: var(--faint);
+}
+.orphan-head-sub {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--faint);
+}
+.card.orphaned {
+  border-style: dashed;
+}
+.card.orphaned .card-quote {
+  border-left-color: #d97706;
+  text-decoration: line-through;
+  opacity: 0.75;
+}
+.card-orphan-tag {
+  margin-left: auto;
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.12);
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+}
+.card-action.reattach {
+  color: #b45309;
+  font-weight: 600;
+}
+.card-action.reattach:hover {
+  background: rgba(217, 119, 6, 0.12);
+  color: #92400e;
+}
 .card.draft {
   box-shadow: var(--shadow-lg);
   border-color: var(--accent);

@@ -4,30 +4,33 @@
 // broken and stored character offsets can drift. On apply, we re-locate every
 // still-open comment by its literal `quote`:
 //   - exact UNIQUE match  → update its offsets to the new location (survives)
-//   - missing OR ambiguous → orphan it: never guess, never silently mis-anchor.
-//     The feedback is preserved as a `HEADLESS_COMMENT> {quote}: {body}` line
-//     appended to the reviewer's notes, where the agent still reads it.
+//   - missing OR ambiguous → mark it `orphaned: true`: never guess, never
+//     silently mis-anchor. The comment stays first-class — it keeps its id,
+//     body, quote, and resolve/delete lifecycle — it just has no valid anchor.
+//     The UI shows orphans in a dedicated "Unanchored" section and offers a
+//     re-attach flow; the agent sees the flag in the payload.
+//   - an orphan whose quote REAPPEARS uniquely (e.g. the agent restored the
+//     text) is automatically un-orphaned with fresh offsets.
 //
 // Comments that are resolved or mid-dispatch (working/done) are passed through
 // untouched — we never orphan a comment the agent is actively acting on just
 // because the edit changed its quoted text.
 //
 // This is deliberately pure (no DOM, no React): App.jsx hands it the flattened
-// document text and gets back the next comment list + any orphan lines. That
-// keeps the gnarly matching logic unit-testable.
+// document text and gets back the next comment list. That keeps the gnarly
+// matching logic unit-testable.
 
-const HEADLESS_PREFIX = 'HEADLESS_COMMENT>'
+const stripOrphan = (c) => {
+  const { orphaned, orphanedAt, ...rest } = c
+  return rest
+}
 
 export function reanchorComments(comments, fullText, { queueId = null, now } = {}) {
   const stamp = now || (() => new Date().toISOString())
-  const survivors = []
-  const orphans = []
+  let orphanedCount = 0 // newly orphaned this pass (already-orphaned don't count)
 
-  for (const c of comments) {
-    if (c.resolved || c.status === 'working' || c.status === 'done') {
-      survivors.push(c)
-      continue
-    }
+  const next = comments.map((c) => {
+    if (c.resolved || c.status === 'working' || c.status === 'done') return c
     // Fast path: the stored offsets still cover the exact quote, so this region
     // didn't move — keep them as-is. This is what makes re-anchoring safe to run
     // on every open (idempotent) and correct for a non-unique quote whose
@@ -35,31 +38,24 @@ export function reanchorComments(comments, fullText, { queueId = null, now } = {
     // treated as ambiguous and orphaned even though its anchor was still right.
     const a = c.anchor || {}
     if (c.quote && fullText.slice(a.start, a.end) === c.quote) {
-      survivors.push(c)
-      continue
+      return c.orphaned ? stripOrphan(c) : c
     }
     const first = c.quote ? fullText.indexOf(c.quote) : -1
     const unique = first !== -1 && fullText.indexOf(c.quote, first + 1) === -1
     if (unique) {
-      survivors.push({ ...c, anchor: { start: first, end: first + c.quote.length } })
-    } else {
-      orphans.push(`${HEADLESS_PREFIX} ${c.quote}: ${c.body}`)
+      return { ...stripOrphan(c), anchor: { start: first, end: first + c.quote.length } }
     }
-  }
+    if (c.orphaned) return c // still lost — unchanged, keep identity
+    orphanedCount++
+    return { ...c, orphaned: true, orphanedAt: stamp() }
+  })
 
-  let nextComments = survivors
+  let nextComments = next
   if (queueId) {
-    nextComments = survivors.map((c) =>
+    nextComments = next.map((c) =>
       c.id === queueId ? { ...c, status: 'queued', queuedAt: stamp() } : c,
     )
   }
 
-  return { comments: nextComments, orphans }
-}
-
-// Append orphan lines to existing notes, matching the in-app spacing rule
-// (blank line between the prior notes and the appended block).
-export function appendOrphansToNotes(notes, orphans) {
-  if (!orphans.length) return notes
-  return (notes ? notes + '\n\n' : '') + orphans.join('\n')
+  return { comments: nextComments, orphanedCount }
 }

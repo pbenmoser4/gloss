@@ -14,7 +14,7 @@ import {
   selectionRect,
 } from './anchoring'
 import { fetchComments, fetchEdits, fetchFile, fetchList, fetchSession, markDone, saveComments } from './api'
-import { appendOrphansToNotes, reanchorComments } from './reanchor'
+import { reanchorComments } from './reanchor'
 import CommentGutter from './components/CommentGutter'
 import NotesEditor from './components/NotesEditor'
 import SelectionToolbar from './components/SelectionToolbar'
@@ -48,6 +48,7 @@ export default function App() {
   const reanchorRef = useRef(false) // re-anchor on the next content render
   const queueAfterApplyRef = useRef(null) // comment id to queue once pending is applied
   const [draft, setDraft] = useState(null)
+  const [reattachId, setReattachId] = useState(null) // orphaned comment awaiting a new anchor
   const [activeId, setActiveId] = useState(null)
   const [hoveredId, setHoveredId] = useState(null)
   const [selection, setSelection] = useState(null) // { start, end, quote, rect }
@@ -306,8 +307,9 @@ export default function App() {
   }, [])
 
   // After applied content renders, re-anchor every open comment by its quoted
-  // text. Exact unique match → new offsets; otherwise it's orphaned and moved
-  // into notes as a HEADLESS_COMMENT line (fail-loud — never silently wrong).
+  // text. Exact unique match → new offsets; otherwise it's flagged orphaned and
+  // kept as a first-class comment in the Unanchored section (fail-loud — never
+  // silently wrong), where it can be re-attached, resolved, or deleted.
   useLayoutEffect(() => {
     if (!reanchorRef.current) return
     const docEl = docRef.current
@@ -319,28 +321,28 @@ export default function App() {
     const full = docEl.textContent || ''
     const queueId = queueAfterApplyRef.current
     queueAfterApplyRef.current = null
-    const { comments: nextComments, orphans } = reanchorComments(comments, full, { queueId })
+    const { comments: nextComments, orphanedCount } = reanchorComments(comments, full, { queueId })
 
     // Idempotent: if nothing moved or orphaned (e.g. opening an unchanged file),
     // don't churn state or rewrite the file.
     const changed =
-      orphans.length > 0 ||
       nextComments.length !== comments.length ||
       nextComments.some((c, i) => c !== comments[i])
     if (!changed) return
 
-    let nextNotes = notesRef.current
-    if (orphans.length) {
-      nextNotes = appendOrphansToNotes(nextNotes, orphans)
-      setNotes(nextNotes)
-      setNotesKey((k) => k + 1) // remount the notes editor to show the appended lines
+    if (orphanedCount) {
+      flash(
+        `${orphanedCount} comment${orphanedCount === 1 ? '' : 's'} lost ${
+          orphanedCount === 1 ? 'its' : 'their'
+        } anchor — see Unanchored`,
+      )
     }
 
     setComments(nextComments)
     // Always persist the re-anchored offsets, even when a comment only *moved*:
     // otherwise the background status-poll re-reads the file's pre-edit anchor
     // and clobbers the correction, so the highlight drifts.
-    writeDoc({ comments: nextComments, notes: nextNotes })
+    writeDoc({ comments: nextComments })
   }, [content, loading])
 
   const persist = (next) => {
@@ -486,17 +488,71 @@ export default function App() {
   const activateComment = (c) => {
     setTab('comments')
     setActiveId(c.id)
-    scrollToOffset(docRef.current, c.anchor.start, c.anchor.end)
+    if (!c.orphaned) scrollToOffset(docRef.current, c.anchor.start, c.anchor.end)
   }
-  const resolveComment = (c) =>
+  const resolveComment = (c) => {
+    if (reattachId === c.id) setReattachId(null)
     persist(comments.map((x) => (x.id === c.id ? { ...x, resolved: !x.resolved } : x)))
-  const deleteComment = (c) => persist(comments.filter((x) => x.id !== c.id))
+  }
+  const deleteComment = (c) => {
+    if (reattachId === c.id) setReattachId(null)
+    persist(comments.filter((x) => x.id !== c.id))
+  }
   const editComment = (c, body) =>
     persist(
       comments.map((x) =>
         x.id === c.id ? { ...x, body, editedAt: new Date().toISOString() } : x,
       ),
     )
+
+  // Re-attach an orphaned comment: arm the mode, then the next text selection
+  // offers a "Re-attach" pill (same affordance as commenting). The comment gets
+  // the new anchor AND the new quote (so future re-anchor passes track the new
+  // text); the original quote is kept as provenance.
+  const startReattach = (c) => {
+    setTab('comments')
+    setActiveId(c.id)
+    setReattachId(c.id)
+    setSelection(null)
+    focusDoc()
+    flash('Select the text this comment should attach to')
+  }
+
+  const reattachTo = (s) => {
+    const id = reattachId
+    if (!id || !s) return
+    setReattachId(null)
+    pendingCaret.current = { start: s.start, end: s.end }
+    setActiveId(id)
+    window.getSelection()?.removeAllRanges()
+    setSelection(null)
+    persist(
+      comments.map((x) => {
+        if (x.id !== id) return x
+        const { orphaned, orphanedAt, ...rest } = x
+        return {
+          ...rest,
+          anchor: { start: s.start, end: s.end },
+          quote: s.quote,
+          originalQuote: x.originalQuote ?? x.quote,
+          reattachedAt: new Date().toISOString(),
+        }
+      }),
+    )
+  }
+
+  // Esc backs out of re-attach mode.
+  useEffect(() => {
+    if (!reattachId) return
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setReattachId(null)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [reattachId])
 
   // Two-tier comments: "send now" queues a comment for the agent; the dispatch
   // loop flips queued → working → done. `queuedAt` keeps the order.
@@ -535,7 +591,7 @@ export default function App() {
     const off = offsetFromPoint(docRef.current, e.clientX, e.clientY)
     if (off == null) return
     const hit = comments
-      .filter((c) => !c.resolved && off >= c.anchor.start && off < c.anchor.end)
+      .filter((c) => !c.resolved && !c.orphaned && off >= c.anchor.start && off < c.anchor.end)
       .sort((a, b) => a.anchor.end - a.anchor.start - (b.anchor.end - b.anchor.start))[0]
     if (hit) activateComment(hit)
   }
@@ -548,6 +604,7 @@ export default function App() {
     setNotes('')
     setActiveId(null)
     setDraft(null)
+    setReattachId(null)
     setTab('comments')
     pendingContentRef.current = null
     reanchorRef.current = false
@@ -712,12 +769,15 @@ export default function App() {
                 contentVersion={content}
                 agentBacked={agentBacked}
                 queuePos={queuePos}
+                reattachId={reattachId}
                 onActivate={activateComment}
                 onHover={setHoveredId}
                 onResolve={resolveComment}
                 onDelete={deleteComment}
                 onSetStatus={setCommentStatus}
                 onEdit={editComment}
+                onReattach={startReattach}
+                onCancelReattach={() => setReattachId(null)}
                 onSaveDraft={saveDraft}
                 onCancelDraft={() => setDraft(null)}
               />
@@ -744,7 +804,11 @@ export default function App() {
       </main>
 
       {selection && !draft && tab === 'comments' && (
-        <SelectionToolbar rect={selection.rect} onComment={() => startComment(selection)} />
+        <SelectionToolbar
+          rect={selection.rect}
+          reattach={!!reattachId}
+          onComment={() => (reattachId ? reattachTo(selection) : startComment(selection))}
+        />
       )}
       {toast && <div className="toast">{toast}</div>}
     </div>

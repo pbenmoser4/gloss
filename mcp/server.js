@@ -24,7 +24,7 @@ async function main() {
       'Open a Markdown file in the gloss UI for a human to review and comment on. Blocks until the next event and returns one of two shapes:',
       '',
       '- {"mode":"critical", comment, remaining, notes, instruction}: the reviewer marked a comment "send now" for an immediate edit. Apply the edit that `comment` (quote + body) asks for to the file, treating `notes` as standing read-only context (never modify the notes). Then CALL review_markdown AGAIN with the same path to continue. Do not end your turn until a call returns mode:"done".',
-      '- {"mode":"done", comments, notes, commentsPath}: the reviewer finished (clicked Done or closed the tab). `comments` are their remaining feedback (each with an `id`, quote + body) and `notes` is freeform markdown not tied to a passage. Revise the file accordingly, then call resolve_comments with the ids you addressed (leave any you could not handle open). The session is over.',
+      '- {"mode":"done", comments, notes, commentsPath}: the reviewer finished (clicked Done or closed the tab). `comments` are their remaining feedback (each with an `id`, quote + body) and `notes` is freeform markdown not tied to a passage. A comment with `orphaned: true` refers to text no longer in the document (its anchor offsets are stale) — infer intent from its quote and body. Revise the file accordingly, then call resolve_comments with the ids you addressed (leave any you could not handle open). The session is over.',
       '',
       'Typical use: write a proposal to a .md, call review_markdown, then loop on any mode:"critical" edits, and finally act on the mode:"done" batch and resolve_comments the ones you handled.',
     ].join('\n'),

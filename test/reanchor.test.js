@@ -1,13 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { appendOrphansToNotes, reanchorComments } from '../src/reanchor.js'
+import { reanchorComments } from '../src/reanchor.js'
 
 const c = (over) => ({ id: 'x', quote: 'q', body: 'b', anchor: { start: 0, end: 1 }, ...over })
 
 test('exact unique match re-anchors offsets to the new location', () => {
   const doc = 'intro\nthe quick brown fox\noutro'
-  const { comments, orphans } = reanchorComments([c({ quote: 'quick brown' })], doc)
-  assert.equal(orphans.length, 0)
+  const { comments, orphanedCount } = reanchorComments([c({ quote: 'quick brown' })], doc)
+  assert.equal(orphanedCount, 0)
   const start = doc.indexOf('quick brown')
   assert.deepEqual(comments[0].anchor, { start, end: start + 'quick brown'.length })
 })
@@ -25,8 +25,8 @@ test('a non-unique quote is kept when its stored offset still covers it (no fals
   // an unchanged file must not orphan it as "ambiguous" — the offset is valid.
   const doc = 'dup here and dup there'
   const second = c({ id: 's', quote: 'dup', anchor: { start: 13, end: 16 } })
-  const { comments, orphans } = reanchorComments([second], doc)
-  assert.equal(orphans.length, 0)
+  const { comments, orphanedCount } = reanchorComments([second], doc)
+  assert.equal(orphanedCount, 0)
   assert.deepEqual(comments[0].anchor, { start: 13, end: 16 })
 })
 
@@ -40,27 +40,58 @@ test('a stale stored offset (region moved) still relocates by unique quote', () 
   // Offset 0–11 no longer covers the quote after a prepend → must re-locate.
   const input = [c({ quote: 'target line', anchor: { start: 0, end: 11 } })]
   const doc = 'NEW PREAMBLE\nthe target line'
-  const { comments, orphans } = reanchorComments(input, doc)
-  assert.equal(orphans.length, 0)
+  const { comments, orphanedCount } = reanchorComments(input, doc)
+  assert.equal(orphanedCount, 0)
   assert.equal(comments[0].anchor.start, doc.indexOf('target line'))
 })
 
-test('missing quote is orphaned to a HEADLESS_COMMENT line and dropped from comments', () => {
-  const { comments, orphans } = reanchorComments(
+test('missing quote is kept as a first-class comment flagged orphaned', () => {
+  const { comments, orphanedCount } = reanchorComments(
     [c({ quote: 'gone', body: 'fix this' })],
     'nothing here matches',
+    { now: () => 'TS' },
   )
-  assert.equal(comments.length, 0)
-  assert.deepEqual(orphans, ['HEADLESS_COMMENT> gone: fix this'])
+  assert.equal(orphanedCount, 1)
+  assert.equal(comments.length, 1)
+  assert.equal(comments[0].orphaned, true)
+  assert.equal(comments[0].orphanedAt, 'TS')
+  assert.equal(comments[0].quote, 'gone') // original quote preserved
+  assert.equal(comments[0].body, 'fix this')
 })
 
 test('ambiguous quote (appears twice) is orphaned, never guessed', () => {
-  const { comments, orphans } = reanchorComments(
+  const { comments, orphanedCount } = reanchorComments(
     [c({ quote: 'dup', body: 'which one?' })],
     'dup ... dup',
   )
-  assert.equal(comments.length, 0)
-  assert.deepEqual(orphans, ['HEADLESS_COMMENT> dup: which one?'])
+  assert.equal(orphanedCount, 1)
+  assert.equal(comments[0].orphaned, true)
+})
+
+test('an already-orphaned comment stays orphaned by identity (idempotent, not re-counted)', () => {
+  const input = [c({ quote: 'still gone', orphaned: true, orphanedAt: 'T0' })]
+  const { comments, orphanedCount } = reanchorComments(input, 'no match here')
+  assert.equal(orphanedCount, 0)
+  assert.equal(comments[0], input[0]) // same reference — nothing changed
+})
+
+test('an orphan whose quote reappears uniquely is un-orphaned with fresh offsets', () => {
+  const input = [c({ quote: 'restored text', orphaned: true, orphanedAt: 'T0' })]
+  const doc = 'preamble\nthe restored text is back'
+  const { comments, orphanedCount } = reanchorComments(input, doc)
+  assert.equal(orphanedCount, 0)
+  assert.equal(comments[0].orphaned, undefined)
+  assert.equal('orphaned' in comments[0], false) // flag removed, not set false
+  assert.equal('orphanedAt' in comments[0], false)
+  assert.equal(comments[0].anchor.start, doc.indexOf('restored text'))
+})
+
+test('an orphan whose quote reappears at its stored offsets is un-orphaned too', () => {
+  const doc = 'keep going'
+  const input = [c({ quote: 'keep', anchor: { start: 0, end: 4 }, orphaned: true })]
+  const { comments } = reanchorComments(input, doc)
+  assert.equal('orphaned' in comments[0], false)
+  assert.deepEqual(comments[0].anchor, { start: 0, end: 4 })
 })
 
 test('resolved / working / done comments pass through untouched even if the quote is gone', () => {
@@ -69,8 +100,8 @@ test('resolved / working / done comments pass through untouched even if the quot
     c({ id: 'w', quote: 'gone', status: 'working' }),
     c({ id: 'd', quote: 'gone', status: 'done' }),
   ]
-  const { comments, orphans } = reanchorComments(input, 'unrelated text')
-  assert.equal(orphans.length, 0)
+  const { comments, orphanedCount } = reanchorComments(input, 'unrelated text')
+  assert.equal(orphanedCount, 0)
   assert.deepEqual(comments, input)
 })
 
@@ -84,11 +115,12 @@ test('queueId flips that comment to queued with a timestamp; others are untouche
   assert.equal(b.queuedAt, 'TS')
 })
 
-test('an orphaned comment cannot be the one queued — it is gone before queueing', () => {
+test('a comment that orphans in the same pass can still be queued (flag travels with it)', () => {
   const input = [c({ id: 'b', quote: 'gone' })]
-  const { comments, orphans } = reanchorComments(input, 'no match', { queueId: 'b' })
-  assert.equal(comments.length, 0)
-  assert.equal(orphans.length, 1)
+  const { comments, orphanedCount } = reanchorComments(input, 'no match', { queueId: 'b' })
+  assert.equal(orphanedCount, 1)
+  assert.equal(comments[0].orphaned, true)
+  assert.equal(comments[0].status, 'queued')
 })
 
 test('input comments are not mutated', () => {
@@ -96,10 +128,4 @@ test('input comments are not mutated', () => {
   const snapshot = structuredClone(input)
   reanchorComments(input, 'here it is')
   assert.deepEqual(input, snapshot)
-})
-
-test('appendOrphansToNotes spacing: blank line only when notes already exist', () => {
-  assert.equal(appendOrphansToNotes('', ['A', 'B']), 'A\nB')
-  assert.equal(appendOrphansToNotes('prior', ['A']), 'prior\n\nA')
-  assert.equal(appendOrphansToNotes('prior', []), 'prior')
 })

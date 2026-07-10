@@ -26,6 +26,7 @@ export default function CommentCard({
   hovered,
   agentBacked,
   queue,
+  editReady,
   reattaching,
   onActivate,
   onHover,
@@ -132,7 +133,11 @@ export default function CommentCard({
         <p className="card-body">{c.body}</p>
       )}
 
-      {working && <div className="queue-badge working">⟳ working…</div>}
+      {working && (
+        <div className="queue-badge working">
+          {editReady ? '✎ edit ready — apply updates above' : '⟳ working…'}
+        </div>
+      )}
       {queued && (
         <div className="queue-badge">
           ⏳ waiting on agent

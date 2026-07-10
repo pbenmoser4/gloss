@@ -15,6 +15,7 @@ import {
 } from './anchoring'
 import { fetchComments, fetchEdits, fetchFile, fetchList, fetchSession, markDone, saveComments } from './api'
 import { locateUnique, reanchorComments } from './reanchor'
+import { mergeSidecar } from './merge'
 import CommentGutter from './components/CommentGutter'
 import NotesEditor from './components/NotesEditor'
 import SelectionToolbar from './components/SelectionToolbar'
@@ -70,6 +71,13 @@ export default function App() {
   notesRef.current = notes
   const highlightsRef = useRef(highlights)
   highlightsRef.current = highlights
+  // Every highlight id the UI has ever displayed. Ones missing from state but
+  // in this set were dismissed on purpose; ones missing from both are new
+  // agent writes a save must not clobber (see mergeSidecar).
+  const seenHighlightsRef = useRef(new Set())
+  const noteSeenHighlights = (hls) => {
+    for (const h of hls || []) seenHighlightsRef.current.add(h.id)
+  }
   const notesTimer = useRef(null)
   const lastWriteRef = useRef(0) // throttle status polling right after a local write
   const editsRevRef = useRef(0) // last PostToolUse edit counter we staged against
@@ -138,6 +146,7 @@ export default function App() {
         setContent(f.content)
         setComments(c.comments || [])
         setHighlights(c.highlights || [])
+        noteSeenHighlights(c.highlights)
         setNotes(c.notes || '')
         // The file may have changed since these comments were written (e.g. the
         // agent revised it between sessions), so their stored offsets can be
@@ -281,10 +290,13 @@ export default function App() {
     return () => unsub()
   }, [filePath, startComment, openWorkflowPicker, draft, wfPicker])
 
-  // Write the whole sibling document (comments + notes) in one shot.
-  const writeDoc = (over = {}) => {
+  // Write the whole sibling document (comments + notes) in one shot. The write
+  // replaces the file, and the review server patches the same file (resolving
+  // dispatched comments, appending highlights) — so first re-read and merge:
+  // never downgrade a done/resolved comment, never drop an unseen highlight.
+  const writeDoc = async (over = {}) => {
     lastWriteRef.current = Date.now() // pause status polling so it can't clobber this
-    const payload = {
+    let payload = {
       version: 1,
       file: filePath,
       notes: over.notes !== undefined ? over.notes : notesRef.current,
@@ -292,6 +304,21 @@ export default function App() {
       // Always carried through: the POST replaces the whole sidecar, so leaving
       // this out would clobber highlights the agent just wrote.
       highlights: over.highlights !== undefined ? over.highlights : highlightsRef.current,
+    }
+    try {
+      const current = await fetchComments(filePath)
+      const merged = mergeSidecar(payload, current, seenHighlightsRef.current)
+      // Adopt anything the merge rescued so the UI reflects what's written.
+      if (JSON.stringify(merged.comments) !== JSON.stringify(payload.comments))
+        setComments(merged.comments)
+      if (JSON.stringify(merged.highlights) !== JSON.stringify(payload.highlights)) {
+        setHighlights(merged.highlights)
+        noteSeenHighlights(merged.highlights)
+      }
+      payload = merged
+      lastWriteRef.current = Date.now() // the read took time; re-arm the pause
+    } catch {
+      /* merge is best-effort — an unreadable file shouldn't block the save */
     }
     return saveComments(filePath, payload).catch((e) => flash('Save failed: ' + e.message))
   }
@@ -314,6 +341,7 @@ export default function App() {
         setComments((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
         const nextHl = c.highlights || []
         setHighlights((prev) => (JSON.stringify(prev) === JSON.stringify(nextHl) ? prev : nextHl))
+        noteSeenHighlights(nextHl)
 
         const { rev } = await fetchEdits().catch(() => ({ rev: editsRevRef.current }))
         const edited = rev !== editsRevRef.current
@@ -867,6 +895,7 @@ export default function App() {
                 agentBacked={agentBacked}
                 queuePos={queuePos}
                 reattachId={reattachId}
+                editReady={pendingCount > 0}
                 agentHighlights={agentHl}
                 onActivateHighlight={activateHighlight}
                 onDismissHighlight={dismissHighlight}

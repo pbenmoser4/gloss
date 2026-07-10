@@ -55,6 +55,7 @@ export default function CommentGutter({
   agentBacked,
   queuePos,
   reattachId,
+  editReady,
   agentHighlights = [],
   onActivate,
   onHover,
@@ -184,6 +185,7 @@ export default function CommentGutter({
               hovered={c.id === hoveredId}
               agentBacked={agentBacked}
               queue={queuePos?.get(c.id)}
+              editReady={editReady}
               onActivate={onActivate}
               onHover={onHover}
               onResolve={onResolve}
@@ -216,6 +218,7 @@ export default function CommentGutter({
                     hovered={c.id === hoveredId}
                     agentBacked={agentBacked}
                     queue={queuePos?.get(c.id)}
+                    editReady={editReady}
                     reattaching={c.id === reattachId}
                     onActivate={onActivate}
                     onHover={onHover}
@@ -245,6 +248,7 @@ export default function CommentGutter({
             hovered={c.id === hoveredId}
             agentBacked={agentBacked}
             queue={queuePos?.get(c.id)}
+            editReady={editReady}
             onActivate={onActivate}
             onHover={onHover}
             onResolve={onResolve}

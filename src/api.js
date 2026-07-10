@@ -30,3 +30,13 @@ export const fetchSession = () => request('/api/session')
 // edits the file under review. A bump is the deterministic "stage a reload"
 // signal; the client falls back to periodic content polling if it never moves.
 export const fetchEdits = () => request('/api/edits')
+
+// Version history (#4): session-scoped snapshots + selective revert.
+export const fetchHistory = (p) => request(`/api/history?path=${q(p)}`)
+export const fetchSnapshot = (p, id) => request(`/api/snapshot?path=${q(p)}&id=${q(id)}`)
+export const postRevert = (p, fromId, toId) =>
+  request(`/api/revert?path=${q(p)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fromId, toId }),
+  })

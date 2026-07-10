@@ -13,10 +13,23 @@ import {
   scrollToOffset,
   selectionRect,
 } from './anchoring'
-import { fetchComments, fetchEdits, fetchFile, fetchList, fetchSession, markDone, saveComments } from './api'
+import {
+  fetchComments,
+  fetchEdits,
+  fetchFile,
+  fetchHistory,
+  fetchList,
+  fetchSession,
+  fetchSnapshot,
+  markDone,
+  postRevert,
+  saveComments,
+} from './api'
 import { locateUnique, reanchorComments } from './reanchor'
 import { mergeSidecar } from './merge'
+import ChangesMenu from './components/ChangesMenu'
 import CommentGutter from './components/CommentGutter'
+import DiffView from './components/DiffView'
 import NotesEditor from './components/NotesEditor'
 import SelectionToolbar from './components/SelectionToolbar'
 import WorkflowPicker from './components/WorkflowPicker'
@@ -54,6 +67,9 @@ export default function App() {
   const [draft, setDraft] = useState(null)
   const [reattachId, setReattachId] = useState(null) // orphaned comment awaiting a new anchor
   const [wfPicker, setWfPicker] = useState(null) // { selection } while the ⌘⇧K palette is open
+  const [changesOpen, setChangesOpen] = useState(false) // the Changes dropdown
+  const [snapshots, setSnapshots] = useState([]) // session history, newest first
+  const [changesView, setChangesView] = useState(null) // { fromId, toId, label, fromContent, toContent }
   const [activeId, setActiveId] = useState(null)
   const [hoveredId, setHoveredId] = useState(null)
   const [selection, setSelection] = useState(null) // { start, end, quote, rect }
@@ -171,9 +187,15 @@ export default function App() {
   }, [content, highlights, loading])
 
   // Repaint highlights whenever comments, content, draft, or emphasis change.
+  // In changes view the doc renders a diff, so stored offsets are meaningless —
+  // paint nothing rather than paint wrong.
   useEffect(() => {
+    if (changesView) {
+      applyHighlights(docRef.current, [], [], null, [])
+      return
+    }
     applyHighlights(docRef.current, comments, [activeId, hoveredId], draft, agentHl)
-  }, [comments, content, activeId, hoveredId, draft, agentHl])
+  }, [comments, content, activeId, hoveredId, draft, agentHl, changesView])
 
   // Make the read-only doc behave like a text editor: contentEditable gives a
   // real caret (arrow / ⌥arrow / ⌘arrow nav + Shift selection, all native), and
@@ -273,12 +295,12 @@ export default function App() {
     if (!filePath) return
     const unsub = tinykeys(window, {
       [config.commentHotkey]: (e) => {
-        if (wfPicker) return
+        if (wfPicker || changesView) return
         e.preventDefault()
         startComment()
       },
       [config.workflowHotkey]: (e) => {
-        if (draft) return // don't yank focus out of an open composer
+        if (draft || changesView) return // don't yank focus out of an open composer
         e.preventDefault()
         openWorkflowPicker()
       },
@@ -288,7 +310,7 @@ export default function App() {
       },
     })
     return () => unsub()
-  }, [filePath, startComment, openWorkflowPicker, draft, wfPicker])
+  }, [filePath, startComment, openWorkflowPicker, draft, wfPicker, changesView])
 
   // Write the whole sibling document (comments + notes) in one shot. The write
   // replaces the file, and the review server patches the same file (resolving
@@ -583,6 +605,72 @@ export default function App() {
       ),
     )
 
+  // ---- version history (#4): changes menu, inline changes view, revert ----
+  const openChangesMenu = async () => {
+    try {
+      const r = await fetchHistory(filePath)
+      setSnapshots(r.snapshots || [])
+      setChangesOpen(true)
+    } catch (e) {
+      flash('History unavailable: ' + e.message)
+    }
+  }
+
+  // Enter changes view: fetch both snapshot contents and render their block
+  // diff in place of the document. Commenting pauses (anchors would misalign).
+  const viewChangeSet = async ({ fromId, toId, label }) => {
+    setChangesOpen(false)
+    try {
+      const [from, to] = await Promise.all([
+        fetchSnapshot(filePath, fromId),
+        fetchSnapshot(filePath, toId),
+      ])
+      setDraft(null)
+      setSelection(null)
+      setActiveId(null)
+      setReattachId(null)
+      setChangesView({ fromId, toId, label, fromContent: from.content, toContent: to.content })
+    } catch (e) {
+      flash('Could not load change: ' + e.message)
+    }
+  }
+
+  const exitChangesView = () => {
+    setChangesView(null)
+    focusDoc()
+  }
+
+  // Selective revert: inverse-apply this change-set's hunks onto the current
+  // doc (server-side). Hunks whose region was edited since are skipped. The
+  // reader initiated it, so the reverted content applies immediately.
+  const revertChangesView = async () => {
+    const cv = changesView
+    if (!cv) return
+    try {
+      const r = await postRevert(filePath, cv.fromId, cv.toId)
+      if (!r.applied) {
+        flash(r.skipped ? 'Nothing reverted — that text has changed since' : 'Nothing to revert')
+        return
+      }
+      const [f, c] = await Promise.all([fetchFile(filePath), fetchComments(filePath)])
+      pendingContentRef.current = null
+      setPendingCount(0)
+      reanchorRef.current = true
+      setContent(f.content)
+      if (r.fullRestore) {
+        setNotes(c.notes || '')
+        setNotesKey((k) => k + 1)
+      }
+      setChangesView(null)
+      flash(
+        `Reverted ${r.applied} change${r.applied === 1 ? '' : 's'}` +
+          (r.skipped ? ` — ${r.skipped} skipped (text changed since)` : ''),
+      )
+    } catch (e) {
+      flash('Revert failed: ' + e.message)
+    }
+  }
+
   // Run a workflow: materialize it as a comment carrying the instruction, queued
   // for the agent — it rides the exact same dispatch loop, gutter card, and
   // resolve lifecycle as a "send now" comment. Scope is the selection captured
@@ -694,6 +782,7 @@ export default function App() {
 
   // Click on highlighted text → activate that comment (like Google Docs).
   const onDocClick = (e) => {
+    if (changesView) return // diff rendering — offsets don't map to comments
     // The doc is contentEditable (for caret nav), which swallows link clicks —
     // restore them by opening in a NEW tab. (Same-tab nav would drop the
     // liveness connection and end the review.) In-page (#) anchors fall through.
@@ -730,6 +819,8 @@ export default function App() {
     setDraft(null)
     setReattachId(null)
     setWfPicker(null)
+    setChangesOpen(false)
+    setChangesView(null)
     setTab('comments')
     pendingContentRef.current = null
     reanchorRef.current = false
@@ -808,6 +899,15 @@ export default function App() {
             ⟳ Apply {pendingCount} update{pendingCount === 1 ? '' : 's'}
           </button>
         )}
+        {agentBacked && !changesView && (
+          <button
+            className="ghost"
+            onClick={openChangesMenu}
+            title="Show what the agent changed this session"
+          >
+            ↺ Changes
+          </button>
+        )}
         {tab === 'comments' && resolvedCount > 0 && (
           <button
             className="ghost"
@@ -838,11 +938,39 @@ export default function App() {
           onDrop={(e) => e.preventDefault()}
           onDragStart={(e) => e.preventDefault()}
         >
-          <Markdown remarkPlugins={[remarkGfm]}>{content}</Markdown>
+          {changesView ? (
+            <DiffView before={changesView.fromContent} after={changesView.toContent} />
+          ) : (
+            <Markdown remarkPlugins={[remarkGfm]}>{content}</Markdown>
+          )}
         </article>
 
         <div className="panel" ref={panelRef}>
-          <div className="panel-tabs" role="tablist" ref={tabsRef}>
+          {changesView && (
+            <div className="changes-banner">
+              <div className="changes-banner-title">
+                Viewing changes — <strong>{changesView.label}</strong>
+              </div>
+              <p className="changes-banner-hint">
+                Removed blocks are struck red, added blocks green. Commenting is paused
+                while viewing changes.
+              </p>
+              <div className="changes-banner-actions">
+                <button className="ghost" onClick={exitChangesView}>
+                  Hide changes
+                </button>
+                <button className="primary" onClick={revertChangesView}>
+                  ↺ Revert this change
+                </button>
+              </div>
+            </div>
+          )}
+          <div
+            className="panel-tabs"
+            role="tablist"
+            ref={tabsRef}
+            style={{ display: changesView ? 'none' : undefined }}
+          >
             <button
               role="tab"
               className={`panel-tab${tab === 'comments' ? ' active' : ''}`}
@@ -876,6 +1004,7 @@ export default function App() {
           </div>
 
           {tab === 'comments' &&
+            !changesView &&
             (comments.length === 0 && agentHl.length === 0 && !draft ? (
               <div className="gutter-empty">
                 <p className="empty-title">No comments yet</p>
@@ -913,7 +1042,10 @@ export default function App() {
               />
             ))}
 
-          <div className="notes-host" style={{ display: tab === 'notes' ? 'block' : 'none' }}>
+          <div
+            className="notes-host"
+            style={{ display: tab === 'notes' && !changesView ? 'block' : 'none' }}
+          >
             {poppedOut ? (
               <div className="notes-poppedout">
                 <p>Notes are open in a floating window ↗</p>
@@ -933,6 +1065,13 @@ export default function App() {
         </div>
       </main>
 
+      {changesOpen && (
+        <ChangesMenu
+          snapshots={snapshots}
+          onView={viewChangeSet}
+          onClose={() => setChangesOpen(false)}
+        />
+      )}
       {wfPicker && (
         <WorkflowPicker
           workflows={config.workflows}

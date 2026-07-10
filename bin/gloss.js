@@ -353,7 +353,19 @@ async function runEditHook() {
   if (raw) {
     const cwd = data.cwd || process.cwd()
     const editedFile = path.resolve(cwd, raw)
-    for (const s of sessionsForEditedFile(readSessions(), editedFile)) {
+    const sessions = sessionsForEditedFile(readSessions(), editedFile)
+    if (sessions.length) {
+      // Version history: capture the post-edit state as a change-set boundary.
+      // Lazy import keeps the no-match hook path (every non-gloss edit) cheap;
+      // history.js itself is vite-free.
+      try {
+        const { snapshotDoc } = await import('../lib/history.js')
+        await snapshotDoc(editedFile, 'agent-edit')
+      } catch {
+        /* best-effort — the edit signal below must still fire */
+      }
+    }
+    for (const s of sessions) {
       bumpEdits(s.id)
     }
   }

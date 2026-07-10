@@ -400,6 +400,108 @@ body {
   box-shadow: var(--shadow-md), 0 0 0 3px rgba(124, 58, 237, 0.14);
 }
 
+/* ---- version history: inline changes view + menu (#4) ---- */
+.diff-removed,
+.diff-added {
+  border-radius: 8px;
+  padding: 0.15rem 0.6rem;
+  margin: 0.4rem -0.6rem;
+}
+.diff-removed {
+  background: rgba(220, 38, 38, 0.07);
+  text-decoration: line-through;
+  text-decoration-color: rgba(220, 38, 38, 0.55);
+  color: #7f1d1d;
+}
+.diff-added {
+  background: rgba(22, 163, 74, 0.09);
+}
+
+.changes-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+.changes-pop {
+  position: absolute;
+  top: calc(var(--topbar-h) + 6px);
+  right: 1rem;
+  width: min(340px, calc(100vw - 2rem));
+  background: var(--card-bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+  padding: 0.4rem;
+}
+.changes-title {
+  padding: 0.35rem 0.6rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.changes-empty {
+  padding: 0.5rem 0.6rem 0.7rem;
+  font-size: 0.85rem;
+  color: var(--faint);
+}
+.changes-item {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  padding: 0.45rem 0.6rem;
+  border-radius: 8px;
+}
+.changes-item:hover {
+  background: var(--accent-soft);
+}
+.changes-item-label {
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.changes-item-time {
+  margin-left: auto;
+  font-size: 0.76rem;
+  color: var(--faint);
+}
+.changes-item.all {
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 8px 8px;
+  margin-top: 0.25rem;
+}
+
+.changes-banner {
+  position: sticky;
+  top: calc(var(--topbar-h) + 1rem);
+  margin-top: 1rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card-bg);
+  box-shadow: var(--shadow-sm);
+}
+.changes-banner-title {
+  font-size: 0.95rem;
+}
+.changes-banner-hint {
+  margin: 0.5rem 0 0.8rem;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.changes-banner-actions {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+}
+
 /* ---- workflow palette (⌘⇧K) ---- */
 .wf-overlay {
   position: fixed;

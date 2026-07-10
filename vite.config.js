@@ -157,6 +157,41 @@ function glossApi() {
             return json(res, 200, { path: filePath, content })
           }
 
+          // ---- version history (#4): session-scoped snapshots + revert ----
+          if (url.pathname === '/api/history' && req.method === 'GET') {
+            if (!filePath) return json(res, 400, { error: 'missing ?path' })
+            const { listSnapshots } = await import('./lib/history.js')
+            return json(res, 200, { snapshots: await listSnapshots(filePath) })
+          }
+
+          if (url.pathname === '/api/snapshot' && req.method === 'GET') {
+            if (!filePath) return json(res, 400, { error: 'missing ?path' })
+            const id = url.searchParams.get('id') || ''
+            const { readSnapshot } = await import('./lib/history.js')
+            const snap = await readSnapshot(filePath, id)
+            if (!snap) return json(res, 404, { error: 'unknown snapshot' })
+            return json(res, 200, snap)
+          }
+
+          if (url.pathname === '/api/revert' && req.method === 'POST') {
+            if (!filePath) return json(res, 400, { error: 'missing ?path' })
+            const body = JSON.parse(await readBody(req))
+            const { revertChangeSet } = await import('./lib/history.js')
+            const result = await revertChangeSet(filePath, body.fromId, body.toId)
+            // Reverting edits the file — bump the edits counter so every open
+            // tab stages the reload through the normal pipeline.
+            if (result.applied && EDITS_FILE) {
+              let rev = 0
+              try {
+                rev = parseInt(await fs.readFile(EDITS_FILE, 'utf8'), 10) || 0
+              } catch {
+                /* no edits yet */
+              }
+              await fs.writeFile(EDITS_FILE, String(rev + 1), 'utf8').catch(() => {})
+            }
+            return json(res, 200, result)
+          }
+
           if (url.pathname === '/api/comments' && req.method === 'GET') {
             const cp = commentsPathFor(filePath)
             let data = { version: 1, file: path.basename(filePath), comments: [] }

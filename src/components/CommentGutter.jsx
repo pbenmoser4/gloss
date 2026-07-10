@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { anchorTopWithin } from '../anchoring'
 import CommentCard from './CommentCard'
 import CommentComposer from './CommentComposer'
+import HighlightCard from './HighlightCard'
 
 const GAP = 12 // vertical breathing room between stacked cards
 const DRAFT_ID = '__draft__'
@@ -9,8 +10,8 @@ const DRAFT_ID = '__draft__'
 // Place cards as close to their anchor's vertical position as possible without
 // overlapping. The active card wins its exact spot; neighbours are pushed away
 // from it (up above, down below) — this is the Google-Docs behaviour. `floor`
-// is the lowest allowed top (the Unanchored section, when present, occupies the
-// space above it).
+// is the lowest allowed top (the in-flow section — agent highlights header,
+// unlocated highlights, unanchored comments — occupies the space above it).
 function layout(items, activeId, floor = 0) {
   const tops = {}
   if (items.length === 0) return tops
@@ -26,9 +27,20 @@ function layout(items, activeId, floor = 0) {
   }
   let nextTop = tops[items[pivot].id]
   for (let i = pivot - 1; i >= 0; i--) {
+    // May go above the floor (even negative) here — the pass below resolves it.
     const top = Math.min(items[i].anchorTop, nextTop - GAP - items[i].height)
-    tops[items[i].id] = Math.max(floor, top)
-    nextTop = tops[items[i].id]
+    tops[items[i].id] = top
+    nextTop = top
+  }
+  // The floor can make the upward pack impossible (not enough room between the
+  // in-flow section and the pivot). Clamping each card to the floor would stack
+  // them on the same spot, hiding cards behind one another — instead push the
+  // whole run down in order: no overlaps beats the pivot holding its exact spot.
+  let flowBottom = floor - GAP
+  for (const it of items) {
+    const top = Math.max(tops[it.id], flowBottom + GAP)
+    tops[it.id] = top
+    flowBottom = top + it.height
   }
   return tops
 }
@@ -43,6 +55,7 @@ export default function CommentGutter({
   agentBacked,
   queuePos,
   reattachId,
+  agentHighlights = [],
   onActivate,
   onHover,
   onResolve,
@@ -51,12 +64,15 @@ export default function CommentGutter({
   onEdit,
   onReattach,
   onCancelReattach,
+  onActivateHighlight,
+  onDismissHighlight,
+  onClearHighlights,
   onSaveDraft,
   onCancelDraft,
   contentVersion,
 }) {
   const gutterRef = useRef(null)
-  const orphansRef = useRef(null) // the in-flow Unanchored section, measured as the layout floor
+  const flowRef = useRef(null) // the in-flow header region, measured as the layout floor
   const cardRefs = useRef(new Map())
   const [tops, setTops] = useState({})
   const [tick, setTick] = useState(0) // bump to force a re-measure
@@ -67,6 +83,10 @@ export default function CommentGutter({
   // dedicated section pinned above the anchored cards.
   const orphaned = visible.filter((c) => c.orphaned)
   const anchored = visible.filter((c) => !c.orphaned)
+  // Agent highlights: located ones align to their text like comments do;
+  // unlocated ones (quote not uniquely in the doc) list in the flow section.
+  const located = agentHighlights.filter((h) => h.anchor)
+  const unlocated = agentHighlights.filter((h) => !h.anchor)
 
   // Re-measure on viewport resize (anchor offsets and card heights both shift).
   useEffect(() => {
@@ -88,6 +108,12 @@ export default function CommentGutter({
       if (anchorTop == null || !el) continue
       items.push({ id: c.id, anchorTop, height: el.offsetHeight })
     }
+    for (const h of located) {
+      const anchorTop = anchorTopWithin(doc, gutter, h.anchor.start, h.anchor.end)
+      const el = cardRefs.current.get(h.id)
+      if (anchorTop == null || !el) continue
+      items.push({ id: h.id, anchorTop, height: el.offsetHeight })
+    }
     if (draft) {
       const anchorTop = anchorTopWithin(doc, gutter, draft.start, draft.end)
       const el = cardRefs.current.get(DRAFT_ID)
@@ -97,7 +123,7 @@ export default function CommentGutter({
     }
     items.sort((a, b) => a.anchorTop - b.anchorTop)
 
-    const floor = orphansRef.current ? orphansRef.current.offsetHeight + GAP : 0
+    const floor = flowRef.current ? flowRef.current.offsetHeight + GAP : 0
     const next = layout(items, draft ? DRAFT_ID : activeId, floor)
     setTops((prev) => {
       const keys = Object.keys(next)
@@ -106,49 +132,81 @@ export default function CommentGutter({
         keys.every((k) => Math.abs((prev[k] ?? -1) - next[k]) < 0.5)
       return same ? prev : next
     })
-  }, [visible, draft, activeId, hoveredId, reattachId, orphansOpen, contentVersion, tick])
+  }, [visible, draft, activeId, hoveredId, reattachId, agentHighlights, orphansOpen, contentVersion, tick])
 
   const setCardRef = (id) => (el) => {
     if (el) cardRefs.current.set(id, el)
     else cardRefs.current.delete(id)
   }
 
+  const hasFlow = agentHighlights.length > 0 || orphaned.length > 0
+
   return (
     <div className="gutter" ref={gutterRef}>
-      {orphaned.length > 0 && (
-        <div className="orphan-section" ref={orphansRef}>
-          <button
-            className="orphan-head"
-            title="The text these comments were attached to is no longer in the document"
-            aria-expanded={orphansOpen}
-            onClick={() => setOrphansOpen((v) => !v)}
-          >
-            <span className="orphan-chevron">{orphansOpen ? '▾' : '▸'}</span>⚠ Unanchored (
-            {orphaned.length})
-            {orphansOpen && (
-              <span className="orphan-head-sub">original text no longer in document</span>
-            )}
-          </button>
-          {orphansOpen &&
-            orphaned.map((c) => (
-            <CommentCard
-              key={c.id}
-              comment={c}
-              active={c.id === activeId}
-              hovered={c.id === hoveredId}
-              agentBacked={agentBacked}
-              queue={queuePos?.get(c.id)}
-              reattaching={c.id === reattachId}
-              onActivate={onActivate}
+      {hasFlow && (
+        <div className="gutter-flow" ref={flowRef}>
+          {agentHighlights.length > 0 && (
+            <div className="hl-head">
+              <span className="hl-head-label">
+                ✦ Agent changes ({agentHighlights.length})
+              </span>
+              <button
+                className="hl-clear"
+                title="Dismiss all agent highlights"
+                onClick={onClearHighlights}
+              >
+                Clear all
+              </button>
+            </div>
+          )}
+          {unlocated.map((h) => (
+            <HighlightCard
+              key={h.id}
+              hl={h}
+              active={h.id === activeId}
+              hovered={h.id === hoveredId}
+              onActivate={onActivateHighlight}
               onHover={onHover}
-              onResolve={onResolve}
-              onDelete={onDelete}
-              onSetStatus={onSetStatus}
-              onEdit={onEdit}
-              onReattach={onReattach}
-              onCancelReattach={onCancelReattach}
+              onDismiss={onDismissHighlight}
             />
           ))}
+
+          {orphaned.length > 0 && (
+            <div className="orphan-section">
+              <button
+                className="orphan-head"
+                title="The text these comments were attached to is no longer in the document"
+                aria-expanded={orphansOpen}
+                onClick={() => setOrphansOpen((v) => !v)}
+              >
+                <span className="orphan-chevron">{orphansOpen ? '▾' : '▸'}</span>⚠ Unanchored (
+                {orphaned.length})
+                {orphansOpen && (
+                  <span className="orphan-head-sub">original text no longer in document</span>
+                )}
+              </button>
+              {orphansOpen &&
+                orphaned.map((c) => (
+                  <CommentCard
+                    key={c.id}
+                    comment={c}
+                    active={c.id === activeId}
+                    hovered={c.id === hoveredId}
+                    agentBacked={agentBacked}
+                    queue={queuePos?.get(c.id)}
+                    reattaching={c.id === reattachId}
+                    onActivate={onActivate}
+                    onHover={onHover}
+                    onResolve={onResolve}
+                    onDelete={onDelete}
+                    onSetStatus={onSetStatus}
+                    onEdit={onEdit}
+                    onReattach={onReattach}
+                    onCancelReattach={onCancelReattach}
+                  />
+                ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -171,6 +229,24 @@ export default function CommentGutter({
             onDelete={onDelete}
             onSetStatus={onSetStatus}
             onEdit={onEdit}
+          />
+        </div>
+      ))}
+
+      {located.map((h) => (
+        <div
+          key={h.id}
+          ref={setCardRef(h.id)}
+          className="card-slot"
+          style={{ top: tops[h.id] ?? h.anchor.start, opacity: tops[h.id] == null ? 0 : 1 }}
+        >
+          <HighlightCard
+            hl={h}
+            active={h.id === activeId}
+            hovered={h.id === hoveredId}
+            onActivate={onActivateHighlight}
+            onHover={onHover}
+            onDismiss={onDismissHighlight}
           />
         </div>
       ))}

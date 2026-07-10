@@ -20,6 +20,17 @@
 // document text and gets back the next comment list. That keeps the gnarly
 // matching logic unit-testable.
 
+// Locate `quote` in `fullText` iff it appears exactly once — the same
+// never-guess rule re-anchoring uses. Returns { start, end } or null.
+// Agent highlights are anchored with this on every render (they carry no
+// stored offsets), so they survive edits for free.
+export function locateUnique(fullText, quote) {
+  if (!quote) return null
+  const first = fullText.indexOf(quote)
+  if (first === -1 || fullText.indexOf(quote, first + 1) !== -1) return null
+  return { start: first, end: first + quote.length }
+}
+
 const stripOrphan = (c) => {
   const { orphaned, orphanedAt, ...rest } = c
   return rest

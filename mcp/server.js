@@ -13,7 +13,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { closeAllSessions, resolveComments, reviewMarkdown } from '../lib/review.js'
+import { addHighlights, closeAllSessions, resolveComments, reviewMarkdown } from '../lib/review.js'
 
 async function main() {
   const mcp = new McpServer({ name: 'gloss', version: '0.1.0' })
@@ -57,6 +57,32 @@ async function main() {
     },
     async ({ path: file, ids }) => {
       const result = await resolveComments(file, ids)
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
+    },
+  )
+
+  mcp.tool(
+    'highlight_changes',
+    [
+      'Mark what you changed in a document under gloss review so the reader can skim just the deltas. Call this right AFTER editing the file (typically before re-invoking review_markdown to continue a live session).',
+      '',
+      'Each highlight is a `quote` — literal, contiguous text that exists VERBATIM in the CURRENT (post-edit) document, kept short (a phrase or sentence, not a whole section) — plus a `note` saying what changed and why. Highlights are painted in the UI distinctly from reader comments and the reader dismisses them when done; they are not comments and need no resolution. Do not re-send highlights from earlier turns.',
+    ].join('\n'),
+    {
+      path: z.string().describe('Absolute path to the reviewed .md file'),
+      highlights: z
+        .array(
+          z.object({
+            quote: z
+              .string()
+              .describe('Exact text from the current document to highlight (short — a phrase or sentence)'),
+            note: z.string().describe('What changed here and why'),
+          }),
+        )
+        .describe('One entry per changed region'),
+    },
+    async ({ path: file, highlights }) => {
+      const result = await addHighlights(file, highlights)
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
     },
   )

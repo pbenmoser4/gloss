@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-function relTime(iso) {
+export function relTime(iso) {
   const then = new Date(iso).getTime()
   if (Number.isNaN(then)) return ''
   const s = Math.max(0, (Date.now() - then) / 1000)

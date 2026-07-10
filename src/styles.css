@@ -38,6 +38,14 @@ body {
 ::highlight(gloss-active) {
   background-color: var(--highlight-active);
 }
+/* Agent "what changed" markers — a different voice, so a different hue. */
+::highlight(gloss-agent) {
+  background-color: rgba(139, 92, 246, 0.2);
+  border-radius: 2px;
+}
+::highlight(gloss-agent-active) {
+  background-color: rgba(124, 58, 237, 0.42);
+}
 
 .status {
   padding: 3rem;
@@ -285,6 +293,10 @@ body {
   right: 0;
   transition: top 0.2s cubic-bezier(0.2, 0.7, 0.3, 1), opacity 0.15s;
 }
+/* The active card always paints above its neighbours mid-transition. */
+.card-slot:has(> .card.active) {
+  z-index: 2;
+}
 
 .card {
   background: var(--card-bg);
@@ -336,9 +348,58 @@ body {
   color: #92400e;
 }
 
+/* ---- agent highlights — "here's what I changed" cards + header ---- */
+.gutter-flow {
+  position: relative; /* in-flow: occupies the top of the gutter; anchored cards are floored below it */
+  padding-bottom: 0.25rem;
+}
+.gutter-flow .card {
+  margin-bottom: 12px;
+}
+.hl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  margin: 0.35rem 0 0.6rem;
+  padding: 0.1rem 0.2rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #6d28d9;
+}
+.hl-clear {
+  margin-left: auto;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--muted);
+  padding: 0.1rem 0.4rem;
+  border-radius: 6px;
+}
+.hl-clear:hover {
+  background: rgba(124, 58, 237, 0.1);
+  color: #6d28d9;
+}
+.avatar.agent {
+  background: linear-gradient(135deg, #a78bfa, #7c3aed);
+}
+.card.hl-card .card-quote {
+  border-left-color: #a78bfa;
+}
+.card.hl-card.active {
+  border-color: #7c3aed;
+  box-shadow: var(--shadow-md), 0 0 0 3px rgba(124, 58, 237, 0.14);
+}
+
 /* ---- unanchored (orphaned) comments — quote text no longer in the doc ---- */
 .orphan-section {
-  position: relative; /* in-flow: occupies the top of the gutter; anchored cards are floored below it */
+  position: relative;
   padding-bottom: 0.25rem;
 }
 .orphan-section .card {

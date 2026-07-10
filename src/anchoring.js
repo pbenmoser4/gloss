@@ -71,8 +71,10 @@ export function rangeFromOffsets(container, start, end) {
 
 // Paint highlights using the CSS Custom Highlight API — no DOM mutation, so it
 // never fights React's render. Emphasized comments (active or hovered) and the
-// in-progress draft selection get a stronger style.
-export function applyHighlights(container, comments, emphasizedIds = [], draft = null) {
+// in-progress draft selection get a stronger style. Agent highlights ("here's
+// what I changed") paint in their own registries so they read as a different
+// voice from the reader's comment highlights.
+export function applyHighlights(container, comments, emphasizedIds = [], draft = null, agent = []) {
   if (!container || !('highlights' in CSS) || typeof Highlight === 'undefined') return
   const emphasized = new Set(emphasizedIds.filter(Boolean))
   const base = []
@@ -87,8 +89,18 @@ export function applyHighlights(container, comments, emphasizedIds = [], draft =
     const r = rangeFromOffsets(container, draft.start, draft.end)
     if (r) active.push(r)
   }
+  const agentBase = []
+  const agentActive = []
+  for (const h of agent) {
+    if (!h.anchor) continue // quote not (uniquely) present — listed in the panel, never painted
+    const r = rangeFromOffsets(container, h.anchor.start, h.anchor.end)
+    if (!r) continue
+    ;(emphasized.has(h.id) ? agentActive : agentBase).push(r)
+  }
   CSS.highlights.set('gloss', new Highlight(...base))
   CSS.highlights.set('gloss-active', new Highlight(...active))
+  CSS.highlights.set('gloss-agent', new Highlight(...agentBase))
+  CSS.highlights.set('gloss-agent-active', new Highlight(...agentActive))
 }
 
 // Map a viewport point to a flat text offset within `container`, or null if the

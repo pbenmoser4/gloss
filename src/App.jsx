@@ -14,7 +14,7 @@ import {
   selectionRect,
 } from './anchoring'
 import { fetchComments, fetchEdits, fetchFile, fetchList, fetchSession, markDone, saveComments } from './api'
-import { reanchorComments } from './reanchor'
+import { locateUnique, reanchorComments } from './reanchor'
 import CommentGutter from './components/CommentGutter'
 import NotesEditor from './components/NotesEditor'
 import SelectionToolbar from './components/SelectionToolbar'
@@ -33,6 +33,8 @@ export default function App() {
   const [listing, setListing] = useState(null) // { root, files } when no file chosen
   const [content, setContent] = useState('')
   const [comments, setComments] = useState([])
+  const [highlights, setHighlights] = useState([]) // agent "what changed" markers
+  const [agentHl, setAgentHl] = useState([]) // highlights + anchor located by quote in the rendered text
   const [notes, setNotes] = useState('')
   const [tab, setTab] = useState('comments') // 'comments' | 'notes'
   const [saving, setSaving] = useState(false)
@@ -59,11 +61,13 @@ export default function App() {
   const [finished, setFinished] = useState(false)
   const docRef = useRef(null)
 
-  // Refs mirror the latest comments/notes so saves never use a stale closure.
+  // Refs mirror the latest comments/notes/highlights so saves never use a stale closure.
   const commentsRef = useRef(comments)
   commentsRef.current = comments
   const notesRef = useRef(notes)
   notesRef.current = notes
+  const highlightsRef = useRef(highlights)
+  highlightsRef.current = highlights
   const notesTimer = useRef(null)
   const lastWriteRef = useRef(0) // throttle status polling right after a local write
   const editsRevRef = useRef(0) // last PostToolUse edit counter we staged against
@@ -131,6 +135,7 @@ export default function App() {
         if (cancelled) return
         setContent(f.content)
         setComments(c.comments || [])
+        setHighlights(c.highlights || [])
         setNotes(c.notes || '')
         // The file may have changed since these comments were written (e.g. the
         // agent revised it between sessions), so their stored offsets can be
@@ -142,10 +147,22 @@ export default function App() {
     return () => (cancelled = true)
   }, [filePath])
 
+  // Agent highlights carry no stored offsets — locate each by its quote in the
+  // freshly rendered text (unique match or nothing, same rule as re-anchoring).
+  useLayoutEffect(() => {
+    const docEl = docRef.current
+    if (!docEl || !highlights.length) {
+      setAgentHl((prev) => (prev.length ? [] : prev))
+      return
+    }
+    const full = docEl.textContent || ''
+    setAgentHl(highlights.map((h) => ({ ...h, anchor: locateUnique(full, h.quote) })))
+  }, [content, highlights, loading])
+
   // Repaint highlights whenever comments, content, draft, or emphasis change.
   useEffect(() => {
-    applyHighlights(docRef.current, comments, [activeId, hoveredId], draft)
-  }, [comments, content, activeId, hoveredId, draft])
+    applyHighlights(docRef.current, comments, [activeId, hoveredId], draft, agentHl)
+  }, [comments, content, activeId, hoveredId, draft, agentHl])
 
   // Make the read-only doc behave like a text editor: contentEditable gives a
   // real caret (arrow / ⌥arrow / ⌘arrow nav + Shift selection, all native), and
@@ -256,6 +273,9 @@ export default function App() {
       file: filePath,
       notes: over.notes !== undefined ? over.notes : notesRef.current,
       comments: over.comments !== undefined ? over.comments : commentsRef.current,
+      // Always carried through: the POST replaces the whole sidecar, so leaving
+      // this out would clobber highlights the agent just wrote.
+      highlights: over.highlights !== undefined ? over.highlights : highlightsRef.current,
     }
     return saveComments(filePath, payload).catch((e) => flash('Save failed: ' + e.message))
   }
@@ -276,6 +296,8 @@ export default function App() {
         const c = await fetchComments(filePath)
         const next = c.comments || []
         setComments((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+        const nextHl = c.highlights || []
+        setHighlights((prev) => (JSON.stringify(prev) === JSON.stringify(nextHl) ? prev : nextHl))
 
         const { rev } = await fetchEdits().catch(() => ({ rev: editsRevRef.current }))
         const edited = rev !== editsRevRef.current
@@ -490,6 +512,17 @@ export default function App() {
     setActiveId(c.id)
     if (!c.orphaned) scrollToOffset(docRef.current, c.anchor.start, c.anchor.end)
   }
+  const activateHighlight = (h) => {
+    setTab('comments')
+    setActiveId(h.id)
+    if (h.anchor) scrollToOffset(docRef.current, h.anchor.start, h.anchor.end)
+  }
+  const persistHighlights = (next) => {
+    setHighlights(next)
+    return writeDoc({ highlights: next })
+  }
+  const dismissHighlight = (h) => persistHighlights(highlights.filter((x) => x.id !== h.id))
+  const clearHighlights = () => persistHighlights([])
   const resolveComment = (c) => {
     if (reattachId === c.id) setReattachId(null)
     persist(comments.map((x) => (x.id === c.id ? { ...x, resolved: !x.resolved } : x)))
@@ -593,7 +626,11 @@ export default function App() {
     const hit = comments
       .filter((c) => !c.resolved && !c.orphaned && off >= c.anchor.start && off < c.anchor.end)
       .sort((a, b) => a.anchor.end - a.anchor.start - (b.anchor.end - b.anchor.start))[0]
-    if (hit) activateComment(hit)
+    if (hit) return activateComment(hit)
+    const hitHl = agentHl
+      .filter((h) => h.anchor && off >= h.anchor.start && off < h.anchor.end)
+      .sort((a, b) => a.anchor.end - a.anchor.start - (b.anchor.end - b.anchor.start))[0]
+    if (hitHl) activateHighlight(hitHl)
   }
 
   const openFile = (p) => {
@@ -601,6 +638,7 @@ export default function App() {
     setPathParam(p)
     setFilePath(p)
     setComments([])
+    setHighlights([])
     setNotes('')
     setActiveId(null)
     setDraft(null)
@@ -751,7 +789,7 @@ export default function App() {
           </div>
 
           {tab === 'comments' &&
-            (comments.length === 0 && !draft ? (
+            (comments.length === 0 && agentHl.length === 0 && !draft ? (
               <div className="gutter-empty">
                 <p className="empty-title">No comments yet</p>
                 <p className="empty-sub">
@@ -770,6 +808,10 @@ export default function App() {
                 agentBacked={agentBacked}
                 queuePos={queuePos}
                 reattachId={reattachId}
+                agentHighlights={agentHl}
+                onActivateHighlight={activateHighlight}
+                onDismissHighlight={dismissHighlight}
+                onClearHighlights={clearHighlights}
                 onActivate={activateComment}
                 onHover={setHoveredId}
                 onResolve={resolveComment}

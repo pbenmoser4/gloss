@@ -18,6 +18,7 @@ import { locateUnique, reanchorComments } from './reanchor'
 import CommentGutter from './components/CommentGutter'
 import NotesEditor from './components/NotesEditor'
 import SelectionToolbar from './components/SelectionToolbar'
+import WorkflowPicker from './components/WorkflowPicker'
 import FilePicker from './components/FilePicker'
 
 const getParam = (k) => new URL(window.location.href).searchParams.get(k)
@@ -51,6 +52,7 @@ export default function App() {
   const queueAfterApplyRef = useRef(null) // comment id to queue once pending is applied
   const [draft, setDraft] = useState(null)
   const [reattachId, setReattachId] = useState(null) // orphaned comment awaiting a new anchor
+  const [wfPicker, setWfPicker] = useState(null) // { selection } while the ⌘⇧K palette is open
   const [activeId, setActiveId] = useState(null)
   const [hoveredId, setHoveredId] = useState(null)
   const [selection, setSelection] = useState(null) // { start, end, quote, rect }
@@ -249,13 +251,27 @@ export default function App() {
     window.getSelection()?.removeAllRanges()
   }, [])
 
-  // Global hotkeys: comment on selection, and toggle the right panel.
+  // Open the workflow palette, capturing the selection BEFORE the palette's
+  // input steals focus (which collapses it). No selection → whole document.
+  const openWorkflowPicker = useCallback(() => {
+    if (!config.workflows?.length) return
+    setTab('comments')
+    setWfPicker((open) => open || { selection: getSelectionOffsets(docRef.current) })
+  }, [])
+
+  // Global hotkeys: comment on selection, run a workflow, toggle the right panel.
   useEffect(() => {
     if (!filePath) return
     const unsub = tinykeys(window, {
       [config.commentHotkey]: (e) => {
+        if (wfPicker) return
         e.preventDefault()
         startComment()
+      },
+      [config.workflowHotkey]: (e) => {
+        if (draft) return // don't yank focus out of an open composer
+        e.preventDefault()
+        openWorkflowPicker()
       },
       [config.switchPanelHotkey]: (e) => {
         e.preventDefault()
@@ -263,7 +279,7 @@ export default function App() {
       },
     })
     return () => unsub()
-  }, [filePath, startComment])
+  }, [filePath, startComment, openWorkflowPicker, draft, wfPicker])
 
   // Write the whole sibling document (comments + notes) in one shot.
   const writeDoc = (over = {}) => {
@@ -510,7 +526,8 @@ export default function App() {
   const activateComment = (c) => {
     setTab('comments')
     setActiveId(c.id)
-    if (!c.orphaned) scrollToOffset(docRef.current, c.anchor.start, c.anchor.end)
+    if (!c.orphaned && c.scope !== 'document')
+      scrollToOffset(docRef.current, c.anchor.start, c.anchor.end)
   }
   const activateHighlight = (h) => {
     setTab('comments')
@@ -537,6 +554,47 @@ export default function App() {
         x.id === c.id ? { ...x, body, editedAt: new Date().toISOString() } : x,
       ),
     )
+
+  // Run a workflow: materialize it as a comment carrying the instruction, queued
+  // for the agent — it rides the exact same dispatch loop, gutter card, and
+  // resolve lifecycle as a "send now" comment. Scope is the selection captured
+  // when the palette opened, or the whole document.
+  const runWorkflow = (wf) => {
+    const sel = wfPicker?.selection
+    setWfPicker(null)
+    focusDoc()
+    const comment = {
+      id: crypto.randomUUID(),
+      anchor: sel ? { start: sel.start, end: sel.end } : { start: 0, end: 0 },
+      quote: sel ? sel.quote : '',
+      scope: sel ? 'selection' : 'document',
+      workflow: wf.name,
+      body: wf.instruction,
+      resolved: false,
+      createdAt: new Date().toISOString(),
+    }
+    setActiveId(comment.id)
+    if (!agentBacked) {
+      // No agent on the other end — save it as a plain comment for the batch.
+      persist([...comments, comment])
+      flash(`${wf.name} saved as a comment`)
+      return
+    }
+    // Stale-content rule (same as "send now"): apply staged agent edits first so
+    // the workflow dispatches against the current file, then queue via the
+    // re-anchor pass. Otherwise queue immediately.
+    if (pendingContentRef.current != null) {
+      queueAfterApplyRef.current = comment.id
+      persist([...comments, comment])
+      applyUpdates()
+    } else {
+      persist([
+        ...comments,
+        { ...comment, status: 'queued', queuedAt: new Date().toISOString() },
+      ])
+    }
+    flash(`⚡ ${wf.name} sent to agent`)
+  }
 
   // Re-attach an orphaned comment: arm the mode, then the next text selection
   // offers a "Re-attach" pill (same affordance as commenting). The comment gets
@@ -643,6 +701,7 @@ export default function App() {
     setActiveId(null)
     setDraft(null)
     setReattachId(null)
+    setWfPicker(null)
     setTab('comments')
     pendingContentRef.current = null
     reanchorRef.current = false
@@ -845,7 +904,26 @@ export default function App() {
         </div>
       </main>
 
-      {selection && !draft && tab === 'comments' && (
+      {wfPicker && (
+        <WorkflowPicker
+          workflows={config.workflows}
+          scopeLabel={
+            wfPicker.selection
+              ? `“${
+                  wfPicker.selection.quote.length > 60
+                    ? wfPicker.selection.quote.slice(0, 59) + '…'
+                    : wfPicker.selection.quote
+                }”`
+              : 'Whole document'
+          }
+          onRun={runWorkflow}
+          onClose={() => {
+            setWfPicker(null)
+            focusDoc()
+          }}
+        />
+      )}
+      {selection && !draft && !wfPicker && tab === 'comments' && (
         <SelectionToolbar
           rect={selection.rect}
           reattach={!!reattachId}

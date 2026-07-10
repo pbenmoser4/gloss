@@ -42,6 +42,9 @@ export function reanchorComments(comments, fullText, { queueId = null, now } = {
 
   const next = comments.map((c) => {
     if (c.resolved || c.status === 'working' || c.status === 'done') return c
+    // Document-scoped comments (workflow runs on the whole doc) have no anchor
+    // to maintain — they can never drift and must never be orphaned.
+    if (c.scope === 'document') return c
     // Fast path: the stored offsets still cover the exact quote, so this region
     // didn't move — keep them as-is. This is what makes re-anchoring safe to run
     // on every open (idempotent) and correct for a non-unique quote whose

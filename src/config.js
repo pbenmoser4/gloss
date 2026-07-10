@@ -4,5 +4,19 @@
 export const config = {
   commentHotkey: '$mod+Shift+KeyM', // ⌘⇧M (mac) / Ctrl+Shift+M (win/linux)
   switchPanelHotkey: '$mod+Shift+Period', // ⌘⇧. — toggle the right panel: Comments ↔ Notes
+  workflowHotkey: '$mod+Shift+KeyK', // ⌘⇧K — run an agentic workflow on the selection / whole doc
   // (avoid ⌘⇧N / ⌘⌥N — browsers reserve those for new-window variants)
+
+  // Agentic workflows, shown in the ⌘⇧K picker. Each is a named instruction the
+  // agent applies to the current selection (or the whole document when nothing
+  // is selected). Add your own: { name, hint, instruction }.
+  workflows: [
+    {
+      name: 'Concision pass',
+      hint: 'Tighten the prose without losing meaning',
+      instruction:
+        'Do a concision pass: tighten the prose, cut filler and redundancy, ' +
+        'and keep the meaning and voice intact.',
+    },
+  ],
 }

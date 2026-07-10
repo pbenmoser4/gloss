@@ -80,9 +80,11 @@ export default function CommentGutter({
 
   const visible = comments.filter((c) => showResolved || !c.resolved)
   // Orphaned comments have no valid anchor to align to — they live in a
-  // dedicated section pinned above the anchored cards.
+  // dedicated section pinned above the anchored cards. Document-scoped comments
+  // (whole-doc workflow runs) also have no anchor and pin to the flow region.
   const orphaned = visible.filter((c) => c.orphaned)
-  const anchored = visible.filter((c) => !c.orphaned)
+  const docLevel = visible.filter((c) => !c.orphaned && c.scope === 'document')
+  const anchored = visible.filter((c) => !c.orphaned && c.scope !== 'document')
   // Agent highlights: located ones align to their text like comments do;
   // unlocated ones (quote not uniquely in the doc) list in the flow section.
   const located = agentHighlights.filter((h) => h.anchor)
@@ -123,7 +125,10 @@ export default function CommentGutter({
     }
     items.sort((a, b) => a.anchorTop - b.anchorTop)
 
-    const floor = flowRef.current ? flowRef.current.offsetHeight + GAP : 0
+    // offsetTop includes the flow region's top margin (it clears the sticky tab
+    // bar); offsetHeight alone would let anchored cards ride up under the flow.
+    const flow = flowRef.current
+    const floor = flow ? flow.offsetTop + flow.offsetHeight + GAP : 0
     const next = layout(items, draft ? DRAFT_ID : activeId, floor)
     setTops((prev) => {
       const keys = Object.keys(next)
@@ -139,7 +144,7 @@ export default function CommentGutter({
     else cardRefs.current.delete(id)
   }
 
-  const hasFlow = agentHighlights.length > 0 || orphaned.length > 0
+  const hasFlow = agentHighlights.length > 0 || orphaned.length > 0 || docLevel.length > 0
 
   return (
     <div className="gutter" ref={gutterRef}>
@@ -168,6 +173,23 @@ export default function CommentGutter({
               onActivate={onActivateHighlight}
               onHover={onHover}
               onDismiss={onDismissHighlight}
+            />
+          ))}
+
+          {docLevel.map((c) => (
+            <CommentCard
+              key={c.id}
+              comment={c}
+              active={c.id === activeId}
+              hovered={c.id === hoveredId}
+              agentBacked={agentBacked}
+              queue={queuePos?.get(c.id)}
+              onActivate={onActivate}
+              onHover={onHover}
+              onResolve={onResolve}
+              onDelete={onDelete}
+              onSetStatus={onSetStatus}
+              onEdit={onEdit}
             />
           ))}
 

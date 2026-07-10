@@ -351,6 +351,9 @@ body {
 /* ---- agent highlights — "here's what I changed" cards + header ---- */
 .gutter-flow {
   position: relative; /* in-flow: occupies the top of the gutter; anchored cards are floored below it */
+  /* The gutter is absolute inset:0 over the whole panel, so flow content would
+     start underneath the sticky tab bar — offset past it. */
+  margin-top: calc(var(--tabs-h) + 0.75rem);
   padding-bottom: 0.25rem;
 }
 .gutter-flow .card {
@@ -395,6 +398,104 @@ body {
 .card.hl-card.active {
   border-color: #7c3aed;
   box-shadow: var(--shadow-md), 0 0 0 3px rgba(124, 58, 237, 0.14);
+}
+
+/* ---- workflow palette (⌘⇧K) ---- */
+.wf-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(0, 0, 0, 0.08);
+}
+.wf-palette {
+  position: absolute;
+  top: 18%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(480px, calc(100vw - 2rem));
+  background: var(--card-bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.wf-scope {
+  padding: 0.6rem 0.9rem 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wf-filter {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: none;
+  font: inherit;
+  font-size: 0.95rem;
+  padding: 0.65rem 0.9rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--fg);
+}
+.wf-list {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 0.35rem;
+}
+.wf-empty {
+  padding: 0.8rem 0.6rem;
+  font-size: 0.85rem;
+  color: var(--faint);
+}
+.wf-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  padding: 0.5rem 0.6rem;
+  border-radius: 8px;
+}
+.wf-item.selected {
+  background: var(--accent-soft);
+}
+.wf-item-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.wf-item-hint {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.wf-foot {
+  padding: 0.45rem 0.9rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.72rem;
+  color: var(--faint);
+}
+.wf-foot kbd {
+  font-size: 0.7rem;
+}
+
+/* Workflow comment cards */
+.card-wf-tag {
+  margin-left: auto;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #6d28d9;
+  background: rgba(124, 58, 237, 0.1);
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.card-quote.doc-scope {
+  font-style: italic;
+  color: var(--faint);
 }
 
 /* ---- unanchored (orphaned) comments — quote text no longer in the doc ---- */

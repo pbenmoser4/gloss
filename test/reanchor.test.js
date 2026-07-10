@@ -123,6 +123,22 @@ test('a comment that orphans in the same pass can still be queued (flag travels 
   assert.equal(comments[0].status, 'queued')
 })
 
+test('document-scoped comments pass through untouched — never orphaned, never re-anchored', () => {
+  // Whole-doc workflow comments have quote '' and anchor {0,0}; without the
+  // scope guard the empty quote would look ambiguous and get orphaned.
+  const input = [c({ id: 'wf', quote: '', anchor: { start: 0, end: 0 }, scope: 'document' })]
+  const { comments, orphanedCount } = reanchorComments(input, 'any text at all')
+  assert.equal(orphanedCount, 0)
+  assert.equal(comments[0], input[0]) // same reference
+})
+
+test('a document-scoped comment can still be queued by queueId', () => {
+  const input = [c({ id: 'wf', quote: '', anchor: { start: 0, end: 0 }, scope: 'document' })]
+  const { comments } = reanchorComments(input, 'text', { queueId: 'wf', now: () => 'TS' })
+  assert.equal(comments[0].status, 'queued')
+  assert.equal(comments[0].queuedAt, 'TS')
+})
+
 test('input comments are not mutated', () => {
   const input = [c({ quote: 'here', anchor: { start: 99, end: 100 } })]
   const snapshot = structuredClone(input)

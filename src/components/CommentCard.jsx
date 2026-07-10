@@ -107,11 +107,16 @@ export default function CommentCard({
         <span className="card-author">You</span>
         <span className="card-time">{relTime(c.createdAt)}</span>
         {c.editedAt && !c.resolved && <span className="card-time">· edited</span>}
+        {c.workflow && <span className="card-wf-tag">⚡ {c.workflow}</span>}
         {c.resolved && <span className="card-resolved-tag">Resolved</span>}
         {orphaned && <span className="card-orphan-tag">Unanchored</span>}
       </div>
 
-      <div className="card-quote">{c.quote}</div>
+      {c.scope === 'document' ? (
+        <div className="card-quote doc-scope">Whole document</div>
+      ) : (
+        <div className="card-quote">{c.quote}</div>
+      )}
 
       {editing ? (
         <textarea

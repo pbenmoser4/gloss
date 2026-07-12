@@ -179,11 +179,37 @@ function combineGroup(group, fullText) {
   }
 }
 
-export function reanchorComments(comments, fullText, { queueId = null, now } = {}) {
+// Compute the single changed window between the previous and current document
+// text (common prefix / common suffix). Anchors entirely past the window shift
+// by the length delta; anchors entirely before it are untouched. This keeps
+// NON-UNIQUE quotes below an edit anchored (their quote alone can't relocate
+// them, but their exact new offsets are known), still verified — the shifted
+// slice must equal the quote, so it can never silently mis-anchor.
+function editShift(prevText, fullText) {
+  if (prevText == null || prevText === fullText) return null
+  let p = 0
+  const max = Math.min(prevText.length, fullText.length)
+  while (p < max && prevText[p] === fullText[p]) p++
+  let s = 0
+  while (s < max - p && prevText[prevText.length - 1 - s] === fullText[fullText.length - 1 - s]) s++
+  return { endOld: prevText.length - s, delta: fullText.length - prevText.length }
+}
+
+export function reanchorComments(comments, fullText, { queueId = null, now, prevText } = {}) {
   const stamp = now || (() => new Date().toISOString())
   let orphanedCount = 0 // newly orphaned this pass (already-orphaned don't count)
 
-  const next = comments.map((c) => {
+  // Pre-shift anchors that sit entirely below the edited window; the per-comment
+  // fast paths then verify the shifted offsets exactly and keep them.
+  const shift = editShift(prevText, fullText)
+  const shifted = (c) => {
+    if (!shift || shift.delta === 0 || !c.anchor || c.orphaned) return c
+    const { start, end } = c.anchor
+    if (start < shift.endOld) return c // before or straddling the edit — leave as-is
+    return { ...c, anchor: { start: start + shift.delta, end: end + shift.delta } }
+  }
+
+  const next = comments.map(shifted).map((c) => {
     if (c.resolved || c.status === 'working' || c.status === 'done') return c
     // Document-scoped comments (workflow runs on the whole doc) have no anchor
     // to maintain — they can never drift and must never be orphaned.

@@ -159,6 +159,62 @@ test('input comments are not mutated', () => {
   assert.deepEqual(input, snapshot)
 })
 
+// ── prevText diff-shift ─────────────────────────────────────────────────────
+
+test('an edit ABOVE a non-unique quote shifts its anchor instead of orphaning', () => {
+  const prev = 'intro says sideways here\nOLD LONG PARAGRAPH BODY\nWhat went sideways'
+  const doc = 'intro says sideways here\nTIGHT\nWhat went sideways'
+  const start = prev.lastIndexOf('sideways') // the heading one — quote appears twice
+  const input = [c({ quote: 'sideways', anchor: { start, end: start + 8 } })]
+
+  // Without prevText the ambiguous quote orphans (never guess)…
+  assert.equal(reanchorComments(input, doc).orphanedCount, 1)
+
+  // …with prevText the anchor shifts by the edit's length delta, verified exactly.
+  const { comments, orphanedCount } = reanchorComments(input, doc, { prevText: prev })
+  assert.equal(orphanedCount, 0)
+  const ns = doc.lastIndexOf('sideways')
+  assert.deepEqual(comments[0].anchor, { start: ns, end: ns + 8 })
+})
+
+test('diff-shift also carries suggestions below an edit', () => {
+  const prev = 'what went sideways, and more\nOLD LONG PARAGRAPH BODY\nWhat went sideways'
+  const doc = 'what went sideways, and more\nTIGHT\nWhat went sideways'
+  const start = prev.lastIndexOf('sideways')
+  const input = [
+    sugg({
+      quote: 'sideways',
+      proposed: 'terribly',
+      anchor: { start, end: start + 8 },
+      context: { before: 'What went ', after: '' },
+    }),
+  ]
+  const { comments, orphanedCount } = reanchorComments(input, doc, { prevText: prev })
+  assert.equal(orphanedCount, 0)
+  assert.equal(comments[0].resolved, false)
+  const ns = doc.lastIndexOf('sideways')
+  assert.deepEqual(comments[0].anchor, { start: ns, end: ns + 8 })
+})
+
+test('a quote consumed BY the edit still orphans — diff-shift never guesses', () => {
+  const prev = 'keep sideways one\nDELETE ME sideways DELETE ME\nkeep sideways too'
+  const doc = 'keep sideways one\nREWRITTEN\nkeep sideways too'
+  const start = prev.indexOf('sideways', 18) // the middle one, inside the window
+  const input = [c({ quote: 'sideways', anchor: { start, end: start + 8 } })]
+  // Its own occurrence is gone and the two survivors are ambiguous → fail loud.
+  const { orphanedCount } = reanchorComments(input, doc, { prevText: prev })
+  assert.equal(orphanedCount, 1)
+})
+
+test('anchors ABOVE the edit are untouched by diff-shift', () => {
+  const prev = 'the target line\nOLD TAIL'
+  const doc = 'the target line\nNEW LONGER TAIL'
+  const input = [c({ quote: 'target line', anchor: { start: 4, end: 15 } })]
+  const { comments, orphanedCount } = reanchorComments(input, doc, { prevText: prev })
+  assert.equal(orphanedCount, 0)
+  assert.deepEqual(comments[0].anchor, { start: 4, end: 15 })
+})
+
 // ── Suggestions ────────────────────────────────────────────────────────────
 
 test('replacement not yet applied: stays open, re-anchors by quote', () => {

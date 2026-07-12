@@ -42,9 +42,13 @@ export default function CommentCard({
   const queued = status === 'queued'
   const working = status === 'working'
   const orphaned = !!c.orphaned && !c.resolved
-  // Open comments are editable; a resolved or in-flight (queued/working) comment
-  // is not — editing one the agent is about to act on, or already did, is racy.
-  const editable = !c.resolved && status === 'saved'
+  const isSuggestion = c.type === 'suggestion'
+  // A saved, open item can be "sent now" to the agent — suggestions included.
+  const sendable = !c.resolved && status === 'saved'
+  // Only plain comments have an editable body; a suggestion is re-proposed by
+  // deleting and re-adding. A resolved or in-flight item is never editable —
+  // editing one the agent is about to act on, or already did, is racy.
+  const editable = sendable && !isSuggestion
 
   const [editing, setEditing] = useState(false)
   const [body, setBody] = useState(c.body)
@@ -92,6 +96,7 @@ export default function CommentCard({
         active && 'active',
         hovered && 'hovered',
         c.resolved && 'resolved',
+        isSuggestion && 'suggestion',
         (queued || working) && 'queued',
         orphaned && 'orphaned',
       ]
@@ -109,11 +114,23 @@ export default function CommentCard({
         <span className="card-time">{relTime(c.createdAt)}</span>
         {c.editedAt && !c.resolved && <span className="card-time">· edited</span>}
         {c.workflow && <span className="card-wf-tag">⚡ {c.workflow}</span>}
-        {c.resolved && <span className="card-resolved-tag">Resolved</span>}
+        {c.resolved && (
+          <span className="card-resolved-tag">{c.applied ? 'Applied' : 'Resolved'}</span>
+        )}
         {orphaned && <span className="card-orphan-tag">Unanchored</span>}
       </div>
 
-      {c.scope === 'document' ? (
+      {isSuggestion ? (
+        <div className="card-sugg">
+          {c.quote && <span className="sugg-old">{c.quote}</span>}
+          {c.quote && c.proposed && <span className="sugg-arrow" aria-hidden>→</span>}
+          {c.proposed ? (
+            <span className="sugg-new">{c.proposed}</span>
+          ) : (
+            c.quote && <span className="sugg-del-tag">delete</span>
+          )}
+        </div>
+      ) : c.scope === 'document' ? (
         <div className="card-quote doc-scope">Whole document</div>
       ) : (
         <div className="card-quote">{c.quote}</div>
@@ -130,7 +147,7 @@ export default function CommentCard({
           rows={3}
         />
       ) : (
-        <p className="card-body">{c.body}</p>
+        c.body && <p className="card-body">{c.body}</p>
       )}
 
       {working && (
@@ -182,10 +199,14 @@ export default function CommentCard({
               📌 Re-attach
             </button>
           )}
-          {agentBacked && editable && (
+          {agentBacked && sendable && (
             <button
               className="card-action send"
-              title="Queue this comment for the agent to edit now"
+              title={
+                isSuggestion
+                  ? 'Send this suggestion to the agent to apply now'
+                  : 'Queue this comment for the agent to edit now'
+              }
               onClick={(e) => {
                 e.stopPropagation()
                 onSetStatus(c, 'queued')

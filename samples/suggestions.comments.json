@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "file": "/Users/benmoser/dev/projects/gloss/samples/suggestions.md",
+  "notes": "",
+  "comments": [
+    {
+      "id": "sugg-replace",
+      "type": "suggestion",
+      "quote": "beta",
+      "proposed": "release candidate",
+      "anchor": { "start": 0, "end": 0 },
+      "context": { "before": "will ship the ", "after": " by end of" },
+      "resolved": false,
+      "createdAt": "2026-07-11T00:00:00Z"
+    },
+    {
+      "id": "sugg-delete",
+      "type": "suggestion",
+      "quote": "three ",
+      "proposed": "",
+      "anchor": { "start": 0, "end": 0 },
+      "context": { "before": "support ", "after": "platforms" },
+      "resolved": false,
+      "createdAt": "2026-07-11T00:00:01Z"
+    },
+    {
+      "id": "sugg-insert",
+      "type": "suggestion",
+      "quote": "",
+      "proposed": "clearly ",
+      "anchor": { "start": 0, "end": 0 },
+      "context": { "before": "is a ", "after": "top priority" },
+      "resolved": false,
+      "createdAt": "2026-07-11T00:00:02Z"
+    },
+    {
+      "id": "plain-comment",
+      "quote": "migration guide",
+      "body": "Link this to the actual guide once it exists.",
+      "anchor": { "start": 0, "end": 0 },
+      "resolved": false,
+      "createdAt": "2026-07-11T00:00:03Z"
+    }
+  ]
+}

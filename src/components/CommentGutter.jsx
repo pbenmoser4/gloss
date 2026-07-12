@@ -3,6 +3,7 @@ import { anchorTopWithin } from '../anchoring'
 import CommentCard from './CommentCard'
 import CommentComposer from './CommentComposer'
 import HighlightCard from './HighlightCard'
+import SuggestionComposer from './SuggestionComposer'
 
 const GAP = 12 // vertical breathing room between stacked cards
 const DRAFT_ID = '__draft__'
@@ -283,7 +284,11 @@ export default function CommentGutter({
           className="card-slot"
           style={{ top: tops[DRAFT_ID] ?? 0, opacity: tops[DRAFT_ID] == null ? 0 : 1 }}
         >
-          <CommentComposer draft={draft} onSave={onSaveDraft} onCancel={onCancelDraft} />
+          {draft.kind === 'suggestion' ? (
+            <SuggestionComposer draft={draft} onSave={onSaveDraft} onCancel={onCancelDraft} />
+          ) : (
+            <CommentComposer draft={draft} onSave={onSaveDraft} onCancel={onCancelDraft} />
+          )}
         </div>
       )}
     </div>

@@ -7,11 +7,15 @@ import { config } from './config'
 import { copyStylesTo, createSilentAudio, pipSupported } from './pip'
 import {
   applyHighlights,
+  applySuggestionMarkers,
+  flattenText,
+  getCaretOffset,
   getSelectionOffsets,
   offsetFromPoint,
   rangeFromOffsets,
   scrollToOffset,
   selectionRect,
+  sliceContext,
 } from './anchoring'
 import {
   fetchComments,
@@ -25,7 +29,7 @@ import {
   postRevert,
   saveComments,
 } from './api'
-import { locateUnique, reanchorComments } from './reanchor'
+import { locateUnique, mergeSuggestions, reanchorComments } from './reanchor'
 import { mergeSidecar } from './merge'
 import ChangesMenu from './components/ChangesMenu'
 import CommentGutter from './components/CommentGutter'
@@ -64,6 +68,8 @@ export default function App() {
   const pendingContentRef = useRef(null) // latest staged file content awaiting apply
   const reanchorRef = useRef(false) // re-anchor on the next content render
   const queueAfterApplyRef = useRef(null) // comment id to queue once pending is applied
+  const typingRef = useRef(null) // the suggestion currently being typed inline, or null
+  const suggestTimer = useRef(null) // debounce for persisting an in-progress typed suggestion
   const [draft, setDraft] = useState(null)
   const [reattachId, setReattachId] = useState(null) // orphaned comment awaiting a new anchor
   const [wfPicker, setWfPicker] = useState(null) // { selection } while the ⌘⇧K palette is open
@@ -197,16 +203,41 @@ export default function App() {
     applyHighlights(docRef.current, comments, [activeId, hoveredId], draft, agentHl)
   }, [comments, content, activeId, hoveredId, draft, agentHl, changesView])
 
-  // Make the read-only doc behave like a text editor: contentEditable gives a
-  // real caret (arrow / ⌥arrow / ⌘arrow nav + Shift selection, all native), and
-  // we cancel every edit at the beforeinput layer so nothing can be changed.
+  // Draw each suggestion's proposed/inserted text inline (empty markers, so they
+  // add no characters and can't shift offsets). Keyed only to content + comments:
+  // <Markdown> rebuilds the doc DOM when `content` changes, wiping the markers, so
+  // we re-inject then; the pass is idempotent (clears prior markers first).
+  useLayoutEffect(() => {
+    // In changes view the doc renders a diff, so stored offsets are meaningless.
+    if (changesView) {
+      applySuggestionMarkers(docRef.current, [])
+      return
+    }
+    applySuggestionMarkers(docRef.current, comments)
+    // Markers are re-injected each pass (which also splits text nodes at the
+    // caret). While typing, drop the caret at the end of the proposed text so it
+    // advances with what you type and the next keystroke keeps firing.
+    if (typingRef.current) placeTypingCaret(typingRef.current)
+  }, [comments, content, changesView])
+
+  // Suggesting mode: the doc is contentEditable (for a real caret + native
+  // selection), but we never actually mutate its text. Instead every edit
+  // attempt is intercepted at the beforeinput layer and recorded as a
+  // *suggestion* against the sidecar — Google-Docs style. Typing over a
+  // selection replaces it; deleting a selection deletes it; typing at a bare
+  // caret inserts. Successive keystrokes extend the same in-progress suggestion.
   useEffect(() => {
     const el = docRef.current
     if (!el) return
-    const blockEdit = (e) => e.preventDefault()
-    el.addEventListener('beforeinput', blockEdit)
-    return () => el.removeEventListener('beforeinput', blockEdit)
-  }, [content])
+    el.addEventListener('beforeinput', onDocBeforeInput)
+    el.addEventListener('keydown', onDocKeyDown)
+    el.addEventListener('blur', commitTyping)
+    return () => {
+      el.removeEventListener('beforeinput', onDocBeforeInput)
+      el.removeEventListener('keydown', onDocKeyDown)
+      el.removeEventListener('blur', commitTyping)
+    }
+  }, [content, changesView])
 
   const focusDoc = useCallback(() => docRef.current?.focus({ preventScroll: true }), [])
 
@@ -264,6 +295,11 @@ export default function App() {
     const onSelectionChange = () => {
       const offsets = getSelectionOffsets(docRef.current)
       const rect = selectionRect()
+      // Selecting a different span while mid-type ends the current suggestion.
+      if (typingRef.current && offsets) {
+        const a = typingRef.current.anchor
+        if (offsets.start !== a.start || offsets.end !== a.end) commitTyping()
+      }
       if (offsets && rect) setSelection({ ...offsets, rect })
       else setSelection(null)
     }
@@ -276,7 +312,35 @@ export default function App() {
     if (!s) return flash('Select some text first')
     setTab('comments')
     pendingCaret.current = { start: s.start, end: s.end } // restore here on close
-    setDraft({ start: s.start, end: s.end, quote: s.quote })
+    setDraft({ kind: 'comment', start: s.start, end: s.end, quote: s.quote })
+    setSelection(null)
+    setActiveId(null)
+    window.getSelection()?.removeAllRanges()
+  }, [])
+
+  // Suggest an edit: on a range → replace/delete that text; on a bare caret →
+  // insert at that point. Stores context (text flanking the anchor) so the
+  // suggestion can be re-anchored and its application detected after the agent
+  // consumes the quoted text. See src/reanchor.js.
+  const startSuggestion = useCallback((sel) => {
+    const doc = docRef.current
+    const full = flattenText(doc)
+    const range = sel || getSelectionOffsets(doc)
+    let start
+    let end
+    let quote
+    if (range) {
+      ;({ start, end, quote } = range)
+    } else {
+      const caret = getCaretOffset(doc)
+      if (caret == null) return flash('Select text to change, or place the cursor to insert')
+      start = caret
+      end = caret
+      quote = ''
+    }
+    setTab('comments')
+    pendingCaret.current = { start, end }
+    setDraft({ kind: 'suggestion', start, end, quote, context: sliceContext(full, start, end) })
     setSelection(null)
     setActiveId(null)
     window.getSelection()?.removeAllRanges()
@@ -299,6 +363,11 @@ export default function App() {
         e.preventDefault()
         startComment()
       },
+      [config.suggestHotkey]: (e) => {
+        if (wfPicker || changesView) return
+        e.preventDefault()
+        startSuggestion()
+      },
       [config.workflowHotkey]: (e) => {
         if (draft || changesView) return // don't yank focus out of an open composer
         e.preventDefault()
@@ -310,7 +379,7 @@ export default function App() {
       },
     })
     return () => unsub()
-  }, [filePath, startComment, openWorkflowPicker, draft, wfPicker, changesView])
+  }, [filePath, startComment, startSuggestion, openWorkflowPicker, draft, wfPicker, changesView])
 
   // Write the whole sibling document (comments + notes) in one shot. The write
   // replaces the file, and the review server patches the same file (resolving
@@ -406,10 +475,11 @@ export default function App() {
     // the pass against an empty container.
     if (!docEl) return
     reanchorRef.current = false
-    const full = docEl.textContent || ''
+    const full = flattenText(docEl)
     const queueId = queueAfterApplyRef.current
     queueAfterApplyRef.current = null
-    const { comments: nextComments, orphanedCount } = reanchorComments(comments, full, { queueId })
+    const { comments: reanchored, orphanedCount } = reanchorComments(comments, full, { queueId })
+    const nextComments = mergeSuggestions(reanchored, full)
 
     // Idempotent: if nothing moved or orphaned (e.g. opening an unchanged file),
     // don't churn state or rewrite the file.
@@ -438,18 +508,155 @@ export default function App() {
     return writeDoc({ comments: next })
   }
 
-  const saveDraft = (body) => {
-    const comment = {
+  // Save the open draft. For a comment, `value` is the body; for a suggestion,
+  // it's the proposed text (which may be '' — a deletion on a selected range).
+  const saveDraft = (value) => {
+    const base = {
       id: crypto.randomUUID(),
       anchor: { start: draft.start, end: draft.end },
       quote: draft.quote,
-      body,
       resolved: false,
       createdAt: new Date().toISOString(),
     }
+    const item =
+      draft.kind === 'suggestion'
+        ? { ...base, type: 'suggestion', proposed: value, context: draft.context }
+        : { ...base, body: value }
     setDraft(null)
-    setActiveId(comment.id)
-    persist([...comments, comment])
+    setActiveId(item.id)
+    persist([...comments, item])
+  }
+
+  // ── Suggesting mode (type / delete to suggest) ──────────────────────────────
+
+  // Persisting an in-progress typed suggestion is debounced so each keystroke
+  // doesn't POST. lastWriteRef is bumped every stroke so the agent-poll loop
+  // stays paused and can't clobber the in-progress edit between debounced saves.
+  const scheduleSuggestPersist = () => {
+    lastWriteRef.current = Date.now()
+    clearTimeout(suggestTimer.current)
+    suggestTimer.current = setTimeout(() => writeDoc({ comments: commentsRef.current }), 500)
+  }
+  const upsertSuggestion = (s) => {
+    setComments((prev) => {
+      const i = prev.findIndex((c) => c.id === s.id)
+      if (i === -1) return [...prev, s]
+      const next = prev.slice()
+      next[i] = s
+      return next
+    })
+    scheduleSuggestPersist()
+  }
+  const removeSuggestionById = (id) => {
+    setComments((prev) => prev.filter((c) => c.id !== id))
+    scheduleSuggestPersist()
+  }
+  // Stop extending the current typed suggestion. It's already saved; a no-op
+  // (nothing struck and nothing typed) is discarded rather than left as clutter.
+  const commitTyping = () => {
+    const t = typingRef.current
+    if (!t) return
+    typingRef.current = null
+    clearTimeout(suggestTimer.current)
+    if (!t.quote && !t.proposed) return removeSuggestionById(t.id)
+    // Fold this suggestion into any it overlaps. The merged card keeps the newest
+    // id (this one), so the active selection carries over.
+    const merged = mergeSuggestions(commentsRef.current, flattenText(docRef.current))
+    setComments(merged)
+    setActiveId(t.id)
+    writeDoc({ comments: merged })
+  }
+  // Drop a collapsed caret at `offset` in the document text.
+  const setCaret = (offset) => {
+    const r = rangeFromOffsets(docRef.current, offset, offset)
+    if (!r) return
+    r.collapse(true)
+    const sel = window.getSelection()
+    sel.removeAllRanges()
+    sel.addRange(r)
+  }
+  // Put the caret at the end of a typed suggestion's proposed text (inside its
+  // inline marker) so it advances as you type; fall back to the anchor end for a
+  // pure deletion, which has no proposed text / marker.
+  const placeTypingCaret = (t) => {
+    const doc = docRef.current
+    if (!doc) return
+    const node = doc.querySelector(`.gloss-sugg-ins[data-sugg-id="${t.id}"]`)?.firstChild
+    if (!node) return setCaret(t.anchor.end)
+    const r = document.createRange()
+    r.setStart(node, node.length)
+    r.collapse(true)
+    const sel = window.getSelection()
+    sel.removeAllRanges()
+    sel.addRange(r)
+  }
+
+  const onDocKeyDown = (e) => {
+    if (e.key === 'Escape' && typingRef.current) {
+      e.preventDefault()
+      commitTyping()
+    }
+  }
+
+  const onDocBeforeInput = (e) => {
+    e.preventDefault() // we never mutate the document itself
+    if (changesView) return // diff rendering — offsets don't map to the document
+    const doc = docRef.current
+    if (!doc) return
+    const type = e.inputType || ''
+    const isInsert = type.startsWith('insert')
+    const isDelete = type.startsWith('delete')
+    // Enter/paragraph ends the suggestion instead of embedding a newline.
+    if (type === 'insertParagraph' || type === 'insertLineBreak') return commitTyping()
+    const data = e.data != null ? e.data : e.dataTransfer ? e.dataTransfer.getData('text') : ''
+    const full = flattenText(doc)
+
+    // Extend the suggestion already being typed.
+    if (typingRef.current) {
+      const t = typingRef.current
+      if (isInsert && data) {
+        t.proposed += data
+        upsertSuggestion({ ...t })
+      } else if (isDelete) {
+        if (t.proposed.length > 0) {
+          t.proposed = t.proposed.slice(0, -1)
+          upsertSuggestion({ ...t })
+        } else if (!t.quote) {
+          // An insertion backspaced away to nothing → cancel it.
+          typingRef.current = null
+          return removeSuggestionById(t.id)
+        }
+      }
+      return
+    }
+
+    // Start a fresh suggestion from the current selection or caret.
+    const range = getSelectionOffsets(doc)
+    let s = null
+    const mk = (start, end, quote, proposed) => ({
+      id: crypto.randomUUID(),
+      type: 'suggestion',
+      anchor: { start, end },
+      quote,
+      proposed,
+      context: sliceContext(full, start, end),
+      resolved: false,
+      createdAt: new Date().toISOString(),
+    })
+    if (range) {
+      if (isDelete) s = mk(range.start, range.end, range.quote, '')
+      else if (isInsert && data) s = mk(range.start, range.end, range.quote, data)
+    } else {
+      const caret = getCaretOffset(doc)
+      if (caret == null) return
+      if (isInsert && data) s = mk(caret, caret, '', data)
+      else if (isDelete && caret > 0) s = mk(caret - 1, caret, full.slice(caret - 1, caret), '')
+    }
+    if (!s) return
+    typingRef.current = s
+    setTab('comments')
+    setActiveId(s.id)
+    upsertSuggestion(s)
   }
 
   // Notes autosave (debounced) — coalesces keystrokes into one write.
@@ -931,7 +1138,8 @@ export default function App() {
           spellCheck={false}
           role="textbox"
           aria-readonly="true"
-          aria-label="Document (read-only) — arrow keys to navigate, ⇧ to select"
+          aria-label="Document — arrow keys to navigate, ⇧ to select, type to suggest an edit"
+          onMouseDown={commitTyping}
           onClick={onDocClick}
           onPaste={(e) => e.preventDefault()}
           onCut={(e) => e.preventDefault()}
@@ -1009,7 +1217,9 @@ export default function App() {
               <div className="gutter-empty">
                 <p className="empty-title">No comments yet</p>
                 <p className="empty-sub">
-                  Select any text, then click <strong>Comment</strong> or press <kbd>⌘⇧M</kbd>.
+                  <strong>Type or delete</strong> right in the document to suggest an edit — it
+                  shows up inline with a card here. Or select text and press <kbd>⌘⇧M</kbd> to
+                  leave a comment.
                 </p>
               </div>
             ) : (
@@ -1096,6 +1306,7 @@ export default function App() {
           rect={selection.rect}
           reattach={!!reattachId}
           onComment={() => (reattachId ? reattachTo(selection) : startComment(selection))}
+          onSuggest={() => startSuggestion(selection)}
         />
       )}
       {toast && <div className="toast">{toast}</div>}

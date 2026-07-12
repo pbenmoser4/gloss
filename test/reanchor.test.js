@@ -320,6 +320,76 @@ test('insertion applied → auto-resolves (proposal now present between context)
   assert.equal(comment.applied, true)
 })
 
+// Context slices as the UI captures them at authoring time (30 chars each side).
+const ctxAt = (text, start, end) => ({
+  before: text.slice(Math.max(0, start - 30), start),
+  after: text.slice(end, end + 30),
+})
+
+test('applying two NEARBY suggestions auto-resolves both despite cross-baked contexts', () => {
+  // Each suggestion's stored context contains the OTHER's quoted text, so after
+  // both edits land neither full context needle exists — the exact-match rule
+  // left both unresolvable (#18). Tolerant matching trims the corrupted outer
+  // context and resolves each on its surviving clean fragments.
+  const orig =
+    'This document sumarizes what went well, what went sideways, and what we would do diferently next time.'
+  const applied = 'This document sumarizes what went well, what went and would do diferently next time.'
+  const q1 = ' sideways,'
+  const p1 = orig.indexOf(q1)
+  const s1 = sugg({ id: 's1', quote: q1, anchor: { start: p1, end: p1 + q1.length }, context: ctxAt(orig, p1, p1 + q1.length) })
+  const q2 = 'what we '
+  const p2 = orig.indexOf(q2, p1) // the later occurrence, after "and "
+  const s2 = sugg({ id: 's2', quote: q2, anchor: { start: p2, end: p2 + q2.length }, context: ctxAt(orig, p2, p2 + q2.length) })
+
+  for (const s of [s1, s2]) {
+    const { comment, orphan } = reanchorSuggestion(s, applied)
+    assert.equal(orphan, undefined, `${s.id} should not orphan`)
+    assert.equal(comment.resolved, true, `${s.id} should auto-resolve`)
+    assert.equal(comment.applied, true)
+  }
+})
+
+test('an ambiguous quote re-anchors via its surviving context', () => {
+  const doc = 'the intro also says sideways here\nWhat went sideways gamma delta'
+  const s = sugg({
+    quote: 'sideways',
+    proposed: 'terribly',
+    anchor: { start: 0, end: 8 }, // stale
+    context: { before: 'What went ', after: ' gamma delta' },
+  })
+  const { comment } = reanchorSuggestion(s, doc)
+  assert.equal(comment.resolved, false)
+  const start = doc.lastIndexOf('sideways')
+  assert.deepEqual(comment.anchor, { start, end: start + 'sideways'.length })
+})
+
+test('an insertion point relocates even with a corrupted outer before-context', () => {
+  const doc = 'REWRITTEN OPENING and the quick fox jumps'
+  const s = sugg({
+    quote: '',
+    proposed: 'brown ',
+    anchor: { start: 0, end: 0 }, // stale
+    // Outer half of `before` describes text a neighbouring edit replaced.
+    context: { before: 'GONE TEXT the quick ', after: 'fox jumps' },
+  })
+  const { comment, orphan } = reanchorSuggestion(s, doc)
+  assert.equal(orphan, undefined)
+  const point = doc.indexOf('fox')
+  assert.deepEqual(comment.anchor, { start: point, end: point })
+})
+
+test('tolerant matching still fails loud below the minimum-context floor', () => {
+  // Only 3 chars of context survive — not enough evidence; never guess.
+  const s = sugg({
+    quote: 'brown ',
+    proposed: '',
+    anchor: { start: 0, end: 6 },
+    context: { before: 'XXXXXXXXXXXXXXXXXXXXXXXXXXXqu ', after: 'fYYYYYYYYYYYYYYYYYYYYYYYYYYYYY' },
+  })
+  const { orphan } = reanchorSuggestion(s, 'the qu fox leaps')
+  assert.equal(orphan, true)
+})
+
 test('suggestion with neither original nor applied match is orphaned, fail-loud', () => {
   const s = sugg({
     quote: 'brown',

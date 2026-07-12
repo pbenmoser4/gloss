@@ -50,6 +50,31 @@ function uniqueIndexOf(text, needle) {
   return first
 }
 
+// Locate `before + core + after` in fullText, tolerating CORRUPTED OUTER
+// context. Nearby suggestions bake each other's quoted text into this one's
+// stored context, so once a neighbour's edit is applied the outer end of
+// `before` (or `after`) describes text that no longer exists — and an exact
+// full-needle match fails even though THIS suggestion's own vicinity is clean.
+// Trim the context inward (suffix of before, prefix of after), longest total
+// surviving context first, and accept the first needle that still matches
+// UNIQUELY with at least MIN_CTX flanking chars — the maximal clean inner
+// fragments. Never-guess is preserved: no unique match, no hit.
+// Returns { index, lb } (match start + surviving before-length) or null.
+const MIN_CTX = 8
+function tolerantContextIndexOf(fullText, before, core, after) {
+  const maxKeep = before.length + after.length
+  const minKeep = Math.min(MIN_CTX, maxKeep)
+  for (let keep = maxKeep; keep >= minKeep; keep--) {
+    for (let lb = Math.min(before.length, keep); lb >= Math.max(0, keep - after.length); lb--) {
+      const needle = before.slice(before.length - lb) + core + after.slice(0, keep - lb)
+      if (!needle) continue
+      const index = uniqueIndexOf(fullText, needle)
+      if (index >= 0) return { index, lb }
+    }
+  }
+  return null
+}
+
 // Re-anchor / reconcile a single suggestion against the current document text.
 // A suggestion carries the original `quote` (empty for a pure insertion), the
 // `proposed` replacement (empty for a pure deletion), and `context.before/after`
@@ -77,6 +102,12 @@ export function reanchorSuggestion(c, fullText) {
     if (fullText.slice(a.start, a.end) === quote) return { comment: c }
     const idx = uniqueIndexOf(fullText, quote)
     if (idx >= 0) return { comment: { ...c, anchor: { start: idx, end: idx + quote.length } } }
+    // Ambiguous quote: let the surviving context pick the right occurrence.
+    const hit = tolerantContextIndexOf(fullText, before, quote, after)
+    if (hit) {
+      const start = hit.index + hit.lb
+      return { comment: { ...c, anchor: { start, end: start + quote.length } } }
+    }
   } else {
     // Insertion: the point is intact when `before` still abuts `after`. Fast path
     // first (stored point still valid), then relocate by the flanking context.
@@ -88,9 +119,9 @@ export function reanchorSuggestion(c, fullText) {
     ) {
       return { comment: c }
     }
-    const ba = uniqueIndexOf(fullText, before + after)
-    if (ba >= 0) {
-      const point = ba + before.length
+    const hit = tolerantContextIndexOf(fullText, before, '', after)
+    if (hit) {
+      const point = hit.index + hit.lb
       return { comment: { ...c, anchor: { start: point, end: point } } }
     }
   }
@@ -98,8 +129,9 @@ export function reanchorSuggestion(c, fullText) {
   // 2. Applied → auto-resolve. The original is gone and the proposal now sits
   // between the stored context: `before + proposed + after` (for a deletion,
   // proposed is empty, so this is `before + after` — the two sides now adjacent).
-  const appliedNeedle = before + proposed + after
-  if (appliedNeedle && uniqueIndexOf(fullText, appliedNeedle) >= 0) {
+  // Tolerant matching so that applying TWO nearby suggestions — each of whose
+  // stored context contains the other's since-deleted text — resolves both.
+  if ((before || proposed || after) && tolerantContextIndexOf(fullText, before, proposed, after)) {
     return { comment: { ...c, resolved: true, applied: true } }
   }
 

@@ -70,6 +70,9 @@ body {
   padding: 0 1px;
   text-decoration: underline;
   text-decoration-color: rgba(6, 118, 71, 0.5);
+  /* Render trailing spaces while typing — otherwise "foo " collapses to "foo"
+     until the next character lands and the caret looks stuck. */
+  white-space: pre-wrap;
 }
 
 .status {

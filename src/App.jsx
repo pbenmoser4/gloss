@@ -107,6 +107,10 @@ export default function App() {
   // Where the caret should land after a comment composer closes (the anchor of
   // the text being commented on), so saving doesn't dump the caret at the top.
   const pendingCaret = useRef(null)
+  // The doc text as last rendered, so the re-anchor pass can diff old vs new and
+  // shift anchors below an edit — this keeps non-unique quotes (which can't be
+  // relocated by search) anchored instead of orphaning them.
+  const prevFlatRef = useRef(null)
   // The "pop out notes" picture-in-picture window + its React root.
   const pipWindowRef = useRef(null)
   const pipRootRef = useRef(null)
@@ -241,6 +245,22 @@ export default function App() {
 
   const focusDoc = useCallback(() => docRef.current?.focus({ preventScroll: true }), [])
 
+  // Refocus the doc AND put the caret back where it was. Focusing the
+  // contentEditable doc alone drops the caret at the top of the page, so any
+  // overlay that steals focus (the workflow palette) must restore through this.
+  const focusDocAt = useCallback(
+    (start, end = start) => {
+      focusDoc()
+      const range = rangeFromOffsets(docRef.current, start, end)
+      if (!range) return
+      range.collapse(false)
+      const sel = window.getSelection()
+      sel.removeAllRanges()
+      sel.addRange(range)
+    },
+    [focusDoc],
+  )
+
   // The notes editor is position:fixed (so document scroll never clips it at the
   // bottom). Sync its box to the gutter column, and track the tab bar's bottom
   // edge as it transitions from in-flow to sticky, so the editor always sits just
@@ -351,7 +371,15 @@ export default function App() {
   const openWorkflowPicker = useCallback(() => {
     if (!config.workflows?.length) return
     setTab('comments')
-    setWfPicker((open) => open || { selection: getSelectionOffsets(docRef.current) })
+    // Capture the selection AND the bare caret: the palette's input steals focus
+    // (collapsing both), and whichever existed is restored when it closes.
+    setWfPicker(
+      (open) =>
+        open || {
+          selection: getSelectionOffsets(docRef.current),
+          caret: getCaretOffset(docRef.current),
+        },
+    )
   }, [])
 
   // Global hotkeys: comment on selection, run a workflow, toggle the right panel.
@@ -478,7 +506,10 @@ export default function App() {
     const full = flattenText(docEl)
     const queueId = queueAfterApplyRef.current
     queueAfterApplyRef.current = null
-    const { comments: reanchored, orphanedCount } = reanchorComments(comments, full, { queueId })
+    const { comments: reanchored, orphanedCount } = reanchorComments(comments, full, {
+      queueId,
+      prevText: prevFlatRef.current,
+    })
     const nextComments = mergeSuggestions(reanchored, full)
 
     // Idempotent: if nothing moved or orphaned (e.g. opening an unchanged file),
@@ -503,6 +534,16 @@ export default function App() {
     writeDoc({ comments: nextComments })
   }, [content, loading])
 
+  // Snapshot the rendered doc text AFTER the re-anchor pass (declaration order
+  // guarantees this runs second in the same commit), so the NEXT pass diffs
+  // against what this content actually rendered as. Skipped in changes view —
+  // the doc shows a diff there, not the document.
+  useLayoutEffect(() => {
+    if (changesView) return
+    const docEl = docRef.current
+    if (docEl && !loading) prevFlatRef.current = flattenText(docEl)
+  }, [content, loading, changesView])
+
   const persist = (next) => {
     setComments(next)
     return writeDoc({ comments: next })
@@ -524,6 +565,7 @@ export default function App() {
         : { ...base, body: value }
     setDraft(null)
     setActiveId(item.id)
+    snapshotUndo()
     persist([...comments, item])
   }
 
@@ -537,18 +579,69 @@ export default function App() {
     clearTimeout(suggestTimer.current)
     suggestTimer.current = setTimeout(() => writeDoc({ comments: commentsRef.current }), 500)
   }
-  const upsertSuggestion = (s) => {
-    setComments((prev) => {
-      const i = prev.findIndex((c) => c.id === s.id)
-      if (i === -1) return [...prev, s]
-      const next = prev.slice()
-      next[i] = s
-      return next
-    })
+  // Upsert the in-progress suggestion. With `merge: true`, overlapping/touching
+  // suggestions fold into it IMMEDIATELY (not just on commit) — so a deletion
+  // swept across an existing card replaces it on the spot instead of leaving
+  // both cards lingering until the next refocus. typingRef follows the merged
+  // card so further keystrokes keep extending it.
+  const upsertSuggestion = (s, { merge = false } = {}) => {
+    const prev = commentsRef.current
+    const i = prev.findIndex((c) => c.id === s.id)
+    let next = i === -1 ? [...prev, s] : prev.map((c) => (c.id === s.id ? s : c))
+    if (merge) {
+      next = mergeSuggestions(next, flattenText(docRef.current))
+      if (typingRef.current?.id === s.id) {
+        const mine =
+          next.find((c) => c.id === s.id) ||
+          next.find(
+            (c) =>
+              c.type === 'suggestion' &&
+              !c.resolved &&
+              c.anchor.start <= s.anchor.start &&
+              c.anchor.end >= s.anchor.end,
+          )
+        if (mine) typingRef.current = { ...mine }
+      }
+    }
+    // Sync the ref NOW, not at render: a commit followed by a fresh upsert can
+    // happen inside one input event, and the second step must see the first.
+    commentsRef.current = next
+    setComments(next)
     scheduleSuggestPersist()
   }
+
+  // ── Undo/redo for suggestion authoring ──────────────────────────────────────
+  // Native undo can't work here (beforeinput is fully intercepted; the DOM never
+  // mutates), so we keep our own history of the comment list. One entry per
+  // authoring ACTION (a typing burst, a composer save), not per keystroke —
+  // ⌘Z removes the whole last suggestion, ⌘⇧Z brings it back.
+  const undoStackRef = useRef([])
+  const redoStackRef = useRef([])
+  const snapshotUndo = () => {
+    undoStackRef.current.push(commentsRef.current)
+    if (undoStackRef.current.length > 100) undoStackRef.current.shift()
+    redoStackRef.current = []
+  }
+  const undoSuggest = () => {
+    const prev = undoStackRef.current.pop()
+    if (!prev) return
+    typingRef.current = null
+    clearTimeout(suggestTimer.current)
+    redoStackRef.current.push(commentsRef.current)
+    persist(prev)
+  }
+  const redoSuggest = () => {
+    const next = redoStackRef.current.pop()
+    if (!next) return
+    typingRef.current = null
+    clearTimeout(suggestTimer.current)
+    undoStackRef.current.push(commentsRef.current)
+    persist(next)
+  }
   const removeSuggestionById = (id) => {
-    setComments((prev) => prev.filter((c) => c.id !== id))
+    const next = commentsRef.current.filter((c) => c.id !== id)
+    commentsRef.current = next
+    setComments(next)
     scheduleSuggestPersist()
   }
   // Stop extending the current typed suggestion. It's already saved; a no-op
@@ -562,6 +655,7 @@ export default function App() {
     // Fold this suggestion into any it overlaps. The merged card keeps the newest
     // id (this one), so the active selection carries over.
     const merged = mergeSuggestions(commentsRef.current, flattenText(docRef.current))
+    commentsRef.current = merged
     setComments(merged)
     setActiveId(t.id)
     writeDoc({ comments: merged })
@@ -576,13 +670,14 @@ export default function App() {
     sel.addRange(r)
   }
   // Put the caret at the end of a typed suggestion's proposed text (inside its
-  // inline marker) so it advances as you type; fall back to the anchor end for a
-  // pure deletion, which has no proposed text / marker.
+  // inline marker) so it advances as you type. A pure deletion has no marker:
+  // its caret belongs at the START of the struck range — visibly "moved back",
+  // and the next Backspace keeps eating leftward from there.
   const placeTypingCaret = (t) => {
     const doc = docRef.current
     if (!doc) return
     const node = doc.querySelector(`.gloss-sugg-ins[data-sugg-id="${t.id}"]`)?.firstChild
-    if (!node) return setCaret(t.anchor.end)
+    if (!node) return setCaret(t.proposed ? t.anchor.end : t.anchor.start)
     const r = document.createRange()
     r.setStart(node, node.length)
     r.collapse(true)
@@ -595,6 +690,11 @@ export default function App() {
     if (e.key === 'Escape' && typingRef.current) {
       e.preventDefault()
       commitTyping()
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.altKey) {
+      // Native undo has nothing to undo (the DOM never mutates) — use ours.
+      e.preventDefault()
+      if (e.shiftKey) redoSuggest()
+      else undoSuggest()
     }
   }
 
@@ -604,30 +704,71 @@ export default function App() {
     const doc = docRef.current
     if (!doc) return
     const type = e.inputType || ''
+    if (type === 'historyUndo') return undoSuggest()
+    if (type === 'historyRedo') return redoSuggest()
     const isInsert = type.startsWith('insert')
     const isDelete = type.startsWith('delete')
-    // Enter/paragraph ends the suggestion instead of embedding a newline.
-    if (type === 'insertParagraph' || type === 'insertLineBreak') return commitTyping()
-    const data = e.data != null ? e.data : e.dataTransfer ? e.dataTransfer.getData('text') : ''
+    // Enter suggests a paragraph break (blank line in markdown); ⇧Enter a soft
+    // line break. Both render inside the marker via white-space: pre-wrap.
+    const data =
+      e.data != null
+        ? e.data
+        : e.dataTransfer
+          ? e.dataTransfer.getData('text')
+          : type === 'insertParagraph'
+            ? '\n\n'
+            : type === 'insertLineBreak'
+              ? '\n'
+              : ''
     const full = flattenText(doc)
 
-    // Extend the suggestion already being typed.
+    // Extend the suggestion already being typed — but only if the caret is
+    // still AT the burst. Arrow keys move the caret without ending the burst
+    // (only clicks and range selections commit), so without this check a
+    // keystroke somewhere else would extend the old suggestion and yank the
+    // caret back to it. A wandered caret commits the burst and falls through
+    // to start a fresh suggestion at the new spot.
     if (typingRef.current) {
       const t = typingRef.current
-      if (isInsert && data) {
-        t.proposed += data
-        upsertSuggestion({ ...t })
-      } else if (isDelete) {
-        if (t.proposed.length > 0) {
-          t.proposed = t.proposed.slice(0, -1)
+      const selNow = window.getSelection()
+      const marker = doc.querySelector(`.gloss-sugg-ins[data-sugg-id="${t.id}"]`)
+      const inMarker = !!(marker && selNow?.anchorNode && marker.contains(selNow.anchorNode))
+      const caretNow = getCaretOffset(doc)
+      const atBurst = t.proposed
+        ? inMarker // typing burst: the caret lives inside the inline marker
+        : caretNow === t.anchor.start || caretNow === t.anchor.end
+      if (!atBurst) {
+        commitTyping()
+      } else {
+        if (isInsert && data) {
+          t.proposed += data
           upsertSuggestion({ ...t })
-        } else if (!t.quote) {
-          // An insertion backspaced away to nothing → cancel it.
-          typingRef.current = null
-          return removeSuggestionById(t.id)
+        } else if (isDelete) {
+          if (t.proposed.length > 0) {
+            t.proposed = t.proposed.slice(0, -1)
+            upsertSuggestion({ ...t })
+          } else if (t.quote) {
+            // Pure deletion: keep eating, Docs-style. Backspace grows the struck
+            // range leftward, forward-Delete grows it rightward. Growing into a
+            // neighbouring suggestion folds it in immediately (merge: true).
+            const fwd = type === 'deleteContentForward'
+            if (fwd ? t.anchor.end >= full.length : t.anchor.start <= 0) return
+            t.anchor = fwd
+              ? { start: t.anchor.start, end: t.anchor.end + 1 }
+              : { start: t.anchor.start - 1, end: t.anchor.end }
+            t.quote = full.slice(t.anchor.start, t.anchor.end)
+            t.context = sliceContext(full, t.anchor.start, t.anchor.end)
+            upsertSuggestion({ ...t }, { merge: true })
+          } else {
+            // An insertion backspaced away to nothing → cancel it.
+            typingRef.current = null
+            removeSuggestionById(t.id)
+            undoStackRef.current.pop() // the burst came to nothing — drop its undo entry
+            return
+          }
         }
+        return
       }
-      return
     }
 
     // Start a fresh suggestion from the current selection or caret.
@@ -650,13 +791,18 @@ export default function App() {
       const caret = getCaretOffset(doc)
       if (caret == null) return
       if (isInsert && data) s = mk(caret, caret, '', data)
+      else if (type === 'deleteContentForward' && caret < full.length)
+        s = mk(caret, caret + 1, full.slice(caret, caret + 1), '')
       else if (isDelete && caret > 0) s = mk(caret - 1, caret, full.slice(caret - 1, caret), '')
     }
     if (!s) return
+    snapshotUndo() // one undo entry per authoring burst — ⌘Z removes it whole
     typingRef.current = s
     setTab('comments')
     setActiveId(s.id)
-    upsertSuggestion(s)
+    // Merge on creation too: a sweep-selection delete over existing suggestion
+    // cards replaces them right away instead of stacking a duplicate card.
+    upsertSuggestion(s, { merge: true })
   }
 
   // Notes autosave (debounced) — coalesces keystrokes into one write.
@@ -884,8 +1030,11 @@ export default function App() {
   // when the palette opened, or the whole document.
   const runWorkflow = (wf) => {
     const sel = wfPicker?.selection
+    const caret = wfPicker?.caret
     setWfPicker(null)
-    focusDoc()
+    if (sel) focusDocAt(sel.start, sel.end)
+    else if (caret != null) focusDocAt(caret)
+    else focusDoc()
     const comment = {
       id: crypto.randomUUID(),
       anchor: sel ? { start: sel.start, end: sel.end } : { start: 0, end: 0 },
@@ -1296,8 +1445,11 @@ export default function App() {
           }
           onRun={runWorkflow}
           onClose={() => {
+            const { selection: sel, caret } = wfPicker
             setWfPicker(null)
-            focusDoc()
+            if (sel) focusDocAt(sel.start, sel.end)
+            else if (caret != null) focusDocAt(caret)
+            else focusDoc()
           }}
         />
       )}

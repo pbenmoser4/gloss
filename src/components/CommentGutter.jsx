@@ -2,31 +2,24 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { anchorTopWithin } from '../anchoring'
 import CommentCard from './CommentCard'
 import CommentComposer from './CommentComposer'
+import SuggestionComposer from './SuggestionComposer'
 
 const GAP = 12 // vertical breathing room between stacked cards
 const DRAFT_ID = '__draft__'
 
-// Place cards as close to their anchor's vertical position as possible without
-// overlapping. The active card wins its exact spot; neighbours are pushed away
-// from it (up above, down below) — this is the Google-Docs behaviour.
-function layout(items, activeId) {
+// Place each card as close to its anchor's vertical position as possible while
+// guaranteeing no two overlap. A single top-down pass: each card sits at its
+// anchor, or just below the previous card's bottom if that would collide. This
+// never piles cards up at the top (the old pivot algorithm clamped overflow to
+// top:0, stacking several on the same spot) — when anchors are clustered the
+// cards flow downward in document order instead, Google-Docs style.
+function layout(items) {
   const tops = {}
-  if (items.length === 0) return tops
-  let pivot = items.findIndex((it) => it.id === activeId)
-  if (pivot === -1) pivot = 0 // no active card → just pack from the top down
-
-  tops[items[pivot].id] = Math.max(0, items[pivot].anchorTop)
-  let prevBottom = tops[items[pivot].id] + items[pivot].height
-  for (let i = pivot + 1; i < items.length; i++) {
-    const top = Math.max(items[i].anchorTop, prevBottom + GAP)
-    tops[items[i].id] = top
-    prevBottom = top + items[i].height
-  }
-  let nextTop = tops[items[pivot].id]
-  for (let i = pivot - 1; i >= 0; i--) {
-    const top = Math.min(items[i].anchorTop, nextTop - GAP - items[i].height)
-    tops[items[i].id] = Math.max(0, top)
-    nextTop = tops[items[i].id]
+  let prevBottom = -Infinity
+  for (const it of items) {
+    const top = Math.max(it.anchorTop, prevBottom + GAP)
+    tops[it.id] = Math.max(0, top)
+    prevBottom = tops[it.id] + it.height
   }
   return tops
 }
@@ -86,7 +79,7 @@ export default function CommentGutter({
     }
     items.sort((a, b) => a.anchorTop - b.anchorTop)
 
-    const next = layout(items, draft ? DRAFT_ID : activeId)
+    const next = layout(items)
     setTops((prev) => {
       const keys = Object.keys(next)
       const same =
@@ -132,7 +125,11 @@ export default function CommentGutter({
           className="card-slot"
           style={{ top: tops[DRAFT_ID] ?? 0, opacity: tops[DRAFT_ID] == null ? 0 : 1 }}
         >
-          <CommentComposer draft={draft} onSave={onSaveDraft} onCancel={onCancelDraft} />
+          {draft.kind === 'suggestion' ? (
+            <SuggestionComposer draft={draft} onSave={onSaveDraft} onCancel={onCancelDraft} />
+          ) : (
+            <CommentComposer draft={draft} onSave={onSaveDraft} onCancel={onCancelDraft} />
+          )}
         </div>
       )}
     </div>

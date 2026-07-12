@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { commentsPathFor, queuedComments } from '../lib/review.js'
+import { commentsPathFor, describeSuggestion, queuedComments } from '../lib/review.js'
 
 test('commentsPathFor swaps a .md extension (case-insensitive) for .comments.json', () => {
   assert.equal(commentsPathFor('/docs/notes.md'), '/docs/notes.comments.json')
@@ -36,4 +36,16 @@ test('queuedComments orders oldest-first by queuedAt, falling back to createdAt'
 
 test('queuedComments tolerates a missing comments array', () => {
   assert.deepEqual(queuedComments({}), [])
+})
+
+test('describeSuggestion phrases each edit type for the agent', () => {
+  assert.equal(
+    describeSuggestion({ quote: 'brown', proposed: 'red' }),
+    'replace the quoted text "brown" with "red"',
+  )
+  assert.equal(describeSuggestion({ quote: 'brown ', proposed: '' }), 'delete the quoted text "brown "')
+  assert.match(
+    describeSuggestion({ quote: '', proposed: 'brown ', context: { before: 'quick ', after: 'fox' } }),
+    /insert "brown " at the point flanked by \.\.\.quick ⟨here⟩fox\.\.\./,
+  )
 })

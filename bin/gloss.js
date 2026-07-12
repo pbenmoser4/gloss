@@ -96,7 +96,11 @@ function printSummary(r) {
   console.log(`\nSaved to ${r.commentsPath}\n`)
 }
 
-const truncate = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
+// Function declaration (hoisted): printSummary runs during a top-level await,
+// before a `const` at this position would be initialized (temporal dead zone).
+function truncate(s, n) {
+  return s.length > n ? s.slice(0, n - 1) + '…' : s
+}
 
 // ---- gls resolve <file> <id...> ---------------------------------------------
 // CLI twin of the MCP `resolve_comments` tool: mark addressed comments resolved.

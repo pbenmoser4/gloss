@@ -23,10 +23,10 @@ async function main() {
     [
       'Open a Markdown file in the gloss UI for a human to review and comment on. Blocks until the next event and returns one of two shapes:',
       '',
-      '- {"mode":"critical", comment, remaining, notes, instruction}: the reviewer marked a comment "send now" for an immediate edit. Apply the edit that `comment` (quote + body) asks for to the file, treating `notes` as standing read-only context (never modify the notes). Then CALL review_markdown AGAIN with the same path to continue. Do not end your turn until a call returns mode:"done".',
-      '- {"mode":"done", comments, notes, commentsPath}: the reviewer finished (clicked Done or closed the tab). `comments` are their remaining feedback (each with an `id`, quote + body) and `notes` is freeform markdown not tied to a passage. Revise the file accordingly, then call resolve_comments with the ids you addressed (leave any you could not handle open). The session is over.',
+      '- {"mode":"critical", comment, remaining, notes, instruction}: the reviewer marked a comment "send now" for an immediate edit. Apply the edit that `comment` asks for to the file, treating `notes` as standing read-only context (never modify the notes). If `comment.type` is "suggestion" it is a concrete edit — make the file read `comment.proposed` in place of `comment.quote` (empty `quote` = insert `proposed` at the point flanked by `comment.context.before`/`after`; empty `proposed` = delete `quote`). Then CALL review_markdown AGAIN with the same path to continue. Do not end your turn until a call returns mode:"done".',
+      '- {"mode":"done", comments, suggestions, notes, commentsPath}: the reviewer finished (clicked Done or closed the tab). `comments` are freeform feedback (each with an `id`, quote + body). `suggestions` are concrete proposed edits (each with an `id`, `quote`, `proposed`, and `context`): apply each by making the file read `proposed` in place of `quote` (empty `quote` = insert at the `context` point; empty `proposed` = delete `quote`). `notes` is freeform markdown not tied to a passage. An applied suggestion AUTO-RESOLVES once the file matches its `proposed` text — no resolve call needed. For plain `comments`, and for any suggestion you decline (choose not to apply), call resolve_comments with those ids. The session is over.',
       '',
-      'Typical use: write a proposal to a .md, call review_markdown, then loop on any mode:"critical" edits, and finally act on the mode:"done" batch and resolve_comments the ones you handled.',
+      'Typical use: write a proposal to a .md, call review_markdown, then loop on any mode:"critical" edits, and finally apply the mode:"done" suggestions (auto-resolve) and act on/resolve_comments the plain comments.',
     ].join('\n'),
     {
       path: z.string().describe('Absolute path to the .md file to review'),
@@ -44,10 +44,13 @@ async function main() {
   mcp.tool(
     'resolve_comments',
     [
-      "Mark reviewer comments resolved after you've addressed them — the way to close",
-      'out the batch returned by review_markdown\'s mode:"done". Pass the `id` of each',
-      'comment you handled; resolved comments drop out of the reviewer\'s open list and',
-      "won't come back on the next review. Leave comments you couldn't address open.",
+      "Mark reviewer comments (or suggestions) resolved after you've addressed them —",
+      'the way to close out the batch returned by review_markdown\'s mode:"done". Pass',
+      'the `id` of each item you handled; resolved items drop out of the reviewer\'s open',
+      "list and won't come back on the next review. Leave items you couldn't address",
+      'open. Note: a suggestion you actually APPLIED auto-resolves once the file matches',
+      'its proposal — you only need this to DECLINE a suggestion (close it without',
+      'applying) or to close plain comments.',
     ].join('\n'),
     {
       path: z.string().describe('Absolute path to the reviewed .md file'),

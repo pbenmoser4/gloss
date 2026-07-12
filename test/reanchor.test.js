@@ -1,8 +1,26 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { appendOrphansToNotes, reanchorComments } from '../src/reanchor.js'
+import {
+  appendOrphansToNotes,
+  mergeSuggestions,
+  reanchorComments,
+  reanchorSuggestion,
+} from '../src/reanchor.js'
 
 const c = (over) => ({ id: 'x', quote: 'q', body: 'b', anchor: { start: 0, end: 1 }, ...over })
+
+// A suggestion helper. `ctx` derives before/after from the doc around the quote
+// unless overridden, mirroring how the UI slices context at authoring time.
+const sugg = (over) => ({
+  id: 's',
+  type: 'suggestion',
+  quote: '',
+  proposed: '',
+  anchor: { start: 0, end: 0 },
+  context: { before: '', after: '' },
+  resolved: false,
+  ...over,
+})
 
 test('exact unique match re-anchors offsets to the new location', () => {
   const doc = 'intro\nthe quick brown fox\noutro'
@@ -102,4 +120,186 @@ test('appendOrphansToNotes spacing: blank line only when notes already exist', (
   assert.equal(appendOrphansToNotes('', ['A', 'B']), 'A\nB')
   assert.equal(appendOrphansToNotes('prior', ['A']), 'prior\n\nA')
   assert.equal(appendOrphansToNotes('prior', []), 'prior')
+})
+
+// ── Suggestions ────────────────────────────────────────────────────────────
+
+test('replacement not yet applied: stays open, re-anchors by quote', () => {
+  const doc = 'NEW PREAMBLE\nthe quick brown fox'
+  const s = sugg({
+    quote: 'brown',
+    proposed: 'red',
+    anchor: { start: 0, end: 5 }, // stale offsets after the prepend
+    context: { before: 'quick ', after: ' fox' },
+  })
+  const { comment, orphan } = reanchorSuggestion(s, doc)
+  assert.equal(orphan, undefined)
+  assert.equal(comment.resolved, false)
+  const start = doc.indexOf('brown')
+  assert.deepEqual(comment.anchor, { start, end: start + 'brown'.length })
+})
+
+test('replacement fast path returns the same reference when nothing moved', () => {
+  const doc = 'the quick brown fox'
+  const start = doc.indexOf('brown')
+  const s = sugg({ quote: 'brown', proposed: 'red', anchor: { start, end: start + 5 } })
+  const { comment } = reanchorSuggestion(s, doc)
+  assert.equal(comment, s) // identity → caller skips a rewrite
+})
+
+test('replacement applied → auto-resolves (original gone, proposal between context)', () => {
+  const doc = 'the quick red fox'
+  const s = sugg({
+    quote: 'brown',
+    proposed: 'red',
+    anchor: { start: 10, end: 15 },
+    context: { before: 'quick ', after: ' fox' },
+  })
+  const { comment, orphan } = reanchorSuggestion(s, doc)
+  assert.equal(orphan, undefined)
+  assert.equal(comment.resolved, true)
+  assert.equal(comment.applied, true)
+})
+
+test('deletion applied → auto-resolves when the two sides become adjacent', () => {
+  const doc = 'the quick fox' // "brown " deleted
+  const s = sugg({
+    quote: 'brown ',
+    proposed: '',
+    anchor: { start: 10, end: 16 },
+    context: { before: 'quick ', after: 'fox' },
+  })
+  const { comment } = reanchorSuggestion(s, doc)
+  assert.equal(comment.resolved, true)
+  assert.equal(comment.applied, true)
+})
+
+test('deletion not yet applied: stays open, re-anchors by quote', () => {
+  const doc = 'the quick brown fox'
+  const s = sugg({
+    quote: 'brown ',
+    proposed: '',
+    anchor: { start: 0, end: 6 },
+    context: { before: 'quick ', after: 'fox' },
+  })
+  const { comment } = reanchorSuggestion(s, doc)
+  assert.equal(comment.resolved, false)
+  assert.equal(comment.anchor.start, doc.indexOf('brown '))
+})
+
+test('insertion not yet applied: point intact between before/after, stays open', () => {
+  const doc = 'the quick fox'
+  const point = doc.indexOf('fox')
+  const s = sugg({
+    quote: '',
+    proposed: 'brown ',
+    anchor: { start: point, end: point },
+    context: { before: 'quick ', after: 'fox' },
+  })
+  const { comment, orphan } = reanchorSuggestion(s, doc)
+  assert.equal(orphan, undefined)
+  assert.equal(comment.resolved, false)
+})
+
+test('insertion re-anchors its point when the surrounding text shifts', () => {
+  const doc = 'PREAMBLE\nthe quick fox'
+  const s = sugg({
+    quote: '',
+    proposed: 'brown ',
+    anchor: { start: 0, end: 0 }, // stale
+    context: { before: 'quick ', after: 'fox' },
+  })
+  const { comment } = reanchorSuggestion(s, doc)
+  const point = doc.indexOf('fox')
+  assert.deepEqual(comment.anchor, { start: point, end: point })
+})
+
+test('insertion applied → auto-resolves (proposal now present between context)', () => {
+  const doc = 'the quick brown fox'
+  const s = sugg({
+    quote: '',
+    proposed: 'brown ',
+    anchor: { start: 10, end: 10 },
+    context: { before: 'quick ', after: 'fox' },
+  })
+  const { comment } = reanchorSuggestion(s, doc)
+  assert.equal(comment.resolved, true)
+  assert.equal(comment.applied, true)
+})
+
+test('suggestion with neither original nor applied match is orphaned, fail-loud', () => {
+  const s = sugg({
+    quote: 'brown',
+    proposed: 'red',
+    context: { before: 'quick ', after: ' fox' },
+  })
+  const { comment, orphan } = reanchorSuggestion(s, 'a totally unrelated document')
+  assert.equal(comment, undefined)
+  assert.equal(orphan, 'HEADLESS_COMMENT> (suggestion) replace "brown" with "red"')
+})
+
+test('mergeSuggestions folds three overlapping deletions into one', () => {
+  const doc = 'We support for this release.'
+  const f = doc.indexOf('for')
+  const t = doc.indexOf('this')
+  const input = [
+    sugg({ id: 'for', quote: 'for', proposed: '', anchor: { start: f, end: f + 3 }, createdAt: '1' }),
+    sugg({ id: 'this', quote: 'this', proposed: '', anchor: { start: t, end: t + 4 }, createdAt: '2' }),
+    sugg({
+      id: 'forthis',
+      quote: 'for this',
+      proposed: '',
+      anchor: { start: f, end: t + 4 },
+      createdAt: '3',
+    }),
+  ]
+  const out = mergeSuggestions(input, doc)
+  const suggestions = out.filter((c) => c.type === 'suggestion')
+  assert.equal(suggestions.length, 1)
+  assert.equal(suggestions[0].id, 'forthis') // newest id survives
+  assert.deepEqual(suggestions[0].anchor, { start: f, end: t + 4 })
+  assert.equal(suggestions[0].quote, 'for this')
+  assert.equal(suggestions[0].proposed, '') // full deletion
+})
+
+test('mergeSuggestions leaves non-overlapping suggestions and comments untouched', () => {
+  const doc = 'alpha beta gamma'
+  const input = [
+    sugg({ id: 'a', quote: 'alpha', proposed: 'ALPHA', anchor: { start: 0, end: 5 } }),
+    sugg({ id: 'g', quote: 'gamma', proposed: '', anchor: { start: 11, end: 16 } }),
+    { id: 'c', quote: 'beta', body: 'note', anchor: { start: 6, end: 10 }, resolved: false },
+  ]
+  const out = mergeSuggestions(input, doc)
+  assert.equal(out, input) // identity preserved — nothing merged
+})
+
+test('mergeSuggestions composes an overlapping replacement + deletion over the union', () => {
+  const doc = 'the quick brown fox'
+  // replace "quick" → "swift", and delete "brown " — ranges are adjacent/touching.
+  const input = [
+    sugg({ id: 'r', quote: 'quick', proposed: 'swift', anchor: { start: 4, end: 9 }, createdAt: '1' }),
+    sugg({ id: 'd', quote: ' brown', proposed: '', anchor: { start: 9, end: 15 }, createdAt: '2' }),
+  ]
+  const out = mergeSuggestions(input, doc)
+  const s = out.filter((c) => c.type === 'suggestion')
+  assert.equal(s.length, 1)
+  assert.deepEqual(s[0].anchor, { start: 4, end: 15 })
+  assert.equal(s[0].quote, 'quick brown')
+  assert.equal(s[0].proposed, 'swift') // "quick"→"swift" kept, " brown" deleted
+})
+
+test('reanchorComments routes suggestions: applied one auto-resolves in the batch', () => {
+  const doc = 'the quick red fox'
+  const input = [
+    sugg({
+      id: 's1',
+      quote: 'brown',
+      proposed: 'red',
+      anchor: { start: 10, end: 15 },
+      context: { before: 'quick ', after: ' fox' },
+    }),
+  ]
+  const { comments, orphans } = reanchorComments(input, doc)
+  assert.equal(orphans.length, 0)
+  assert.equal(comments[0].resolved, true)
 })

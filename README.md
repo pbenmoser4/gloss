@@ -12,10 +12,20 @@ leave anchored comments → the LLM reads the comments JSON and revises → repe
   comment anchors never drift.
 - **Text-offset anchoring** — comments pin to exact character ranges in the
   rendered text, plus the literal quoted text as a convenience.
-- **Keyboard-first** — the document carries a real text caret even though it's
-  read-only: arrow keys navigate, `⌥`/`⌘`+arrows jump by word/line, and `⇧`
-  selects (e.g. `⇧⌥→` selects a word). Press `⌘⇧M` to comment on the selection,
-  `⌘↵` to save, `Esc` to cancel. The hotkeys are configurable in `src/config.js`.
+- **Keyboard-first** — the document carries a real text caret: arrow keys
+  navigate, `⌥`/`⌘`+arrows jump by word/line, and `⇧` selects (e.g. `⇧⌥→`
+  selects a word). Hotkeys: `⌘⇧M` comment on selection · `⌘⇧U` suggest an edit ·
+  `⌘⇧K` workflow palette · `⌘⇧.` toggle Comments/Notes panel · `⌘↵` save · `Esc`
+  cancel. All four action hotkeys are configurable in `src/config.js`.
+- **Suggest changes** — type or delete directly in the document (Google
+  Docs–style) to propose an edit inline, or select text and press `⌘⇧U` to open
+  a suggestion composer. Each suggestion is stored in the sidecar alongside plain
+  comments and painted in the document with a strikethrough/insertion marker.
+  Applied suggestions **auto-resolve** once the file matches the proposed text.
+- **Agentic workflows** — press `⌘⇧K` to open a command palette that dispatches a
+  named instruction to the agent (scoped to your selection, or the whole
+  document). Add your own in `src/config.js`; the default ships a **Concision
+  pass**.
 - **Freeform notes** — a side-by-side scratchpad for notes about the file that
   aren't tied to any comment. Markdown shortcuts format as you type
   (`**bold**`, `_italic_`, `` `code` ``, `- ` / `1. ` lists, ```` ``` ````
@@ -27,6 +37,13 @@ leave anchored comments → the LLM reads the comments JSON and revises → repe
   switch away from the tab** (Spotify-style, via a silent media session) — so you
   can keep jotting while you chase links elsewhere. It folds back inline when you
   return, and tears down on close.
+- **Version history** — in agent-backed MCP sessions every agent edit is
+  snapshotted automatically. A `↺ Changes` button appears in the toolbar; click
+  it to browse the change log and view block-level diffs of what the agent
+  changed. Each change-set can be **selectively reverted** back onto the live
+  document — hunks whose text was edited since are skipped. History is cleared
+  when the session ends (it exists to serve revert during a session, not as
+  permanent git history).
 - **CLI** — launch on any folder; every `.md` under it is browsable.
 
 ## Install
@@ -105,6 +122,19 @@ review ends it gracefully — exactly like clicking **Done**, so its agent gets 
 normal `mode:"done"`; orphans are just reaped. Handy when a review is stuck or
 you've lost track of what's running.
 
+### `gls resolve` — mark comments resolved
+
+CLI twin of the MCP `resolve_comments` tool: mark addressed comments or
+suggestions `resolved: true` in the sibling JSON.
+
+```bash
+gls resolve ./proposal.md <id> [<id> ...]   # human-readable
+gls resolve ./proposal.md <id> --json        # machine-readable
+```
+
+Gloss owns the sidecar JSON — use this (or the MCP tool) rather than editing
+it by hand.
+
 ## The comments file (LLM-facing contract)
 
 Comments for `notes.md` are written to `notes.comments.json` in the same folder:
@@ -121,8 +151,25 @@ Comments for `notes.md` are written to `notes.comments.json` in the same folder:
       "quote": "the exact text that was highlighted",
       "body": "the user's comment",
       "resolved": false,
-      "status": "saved",
       "createdAt": "2026-06-15T12:00:00.000Z"
+    },
+    {
+      "id": "1d4e…",
+      "type": "suggestion",
+      "anchor": { "start": 210, "end": 230 },
+      "quote": "original text",
+      "proposed": "replacement text",
+      "context": { "before": "…preceding text…", "after": "…following text…" },
+      "resolved": false,
+      "createdAt": "2026-06-15T12:01:00.000Z"
+    }
+  ],
+  "highlights": [
+    {
+      "id": "2e5f…",
+      "quote": "text the agent changed",
+      "note": "tightened the opening sentence",
+      "createdAt": "2026-06-15T12:02:00.000Z"
     }
   ]
 }
@@ -134,7 +181,18 @@ read each `quote` + `body`, and revise the source `.md` accordingly. The
 optional `notes` field holds freeform markdown the reviewer wrote in the Notes
 panel — general feedback that isn't anchored to a specific passage.
 
-Each comment also carries some optional bookkeeping fields you can usually
+**Suggestions** (`type: "suggestion"`) are concrete proposed edits from the
+reviewer. `quote` is the text to replace (empty = insertion), `proposed` is
+the replacement (empty = deletion), and `context` holds the surrounding text so
+the suggestion can be re-anchored if the file changes. The `mode:"done"` MCP
+return separates them from plain comments; applied suggestions auto-resolve.
+
+**Highlights** are agent-written change markers (written by `highlight_changes`
+— see below). They carry no stored offsets; the UI re-anchors them by their
+`quote` at render time. The reviewer dismisses them when done; they never
+require a `resolve_comments` call.
+
+Each plain comment also carries some optional bookkeeping fields you can usually
 ignore when just reading feedback: `status` is the live-edit lifecycle —
 `"saved"` (the default, a normal batch comment), then `"queued"` → `"working"`
 → `"done"` as a "send now" comment is dispatched to the agent (with a
@@ -143,26 +201,43 @@ first writing it.
 
 ## MCP server (LLM-driven review)
 
-An MCP server exposes two tools so an LLM can request human review of a `.md`
+An MCP server exposes three tools so an LLM can request human review of a `.md`
 file it wrote, read the comments back, and close them out. It's the same blocking
 flow as `gls review` (the shared core lives in `lib/review.js`) — use MCP for an
 in-loop agent that awaits the result as a tool call, and the CLI for humans,
 scripts, or shell-only agents.
 
-`review_markdown`:
+`review_markdown` blocks and returns one of two shapes:
 
-1. spins up the gloss UI scoped to the file's folder,
-2. opens the file in your browser,
-3. **blocks** until you click **Done reviewing** (or simply close the browser
-   tab — that ends the session too),
-4. returns your comments inline (each with an `id`, `quote` + `body`) plus any
-   freeform `notes` and the comments-file path,
-5. spins the UI back down.
+- **`{ mode: "critical", comment, remaining, notes, instruction }`** — the
+  reviewer clicked "send now" on a comment or suggestion, requesting an
+  immediate edit. Apply what `comment` asks for, then **call `review_markdown`
+  again with the same path** to continue. Repeat until `mode:"done"`. The UI
+  stays open across these re-invocations; version history snapshots each edit
+  automatically.
+- **`{ mode: "done", comments, suggestions, notes, commentsPath }`** — the
+  reviewer clicked **Done reviewing** (or closed the tab). `comments` are
+  freeform feedback; `suggestions` are concrete proposed edits. Apply each
+  suggestion by replacing its `quote` with `proposed` (empty `quote` = insert,
+  empty `proposed` = delete). Applied suggestions auto-resolve; call
+  `resolve_comments` for plain comments and for any suggestion you decline. A
+  comment with `orphaned: true` refers to text no longer in the document (its
+  anchor offsets are stale) — infer intent from its `quote` and `body`.
 
-`resolve_comments({ path, ids })` then lets the agent mark the comments it
-addressed `resolved: true` (gloss keeps owning the JSON — the agent never
-hand-edits it). Resolved comments fold under **Show resolved** and drop out of
-the next review's open set. The CLI twin is `gls resolve <file.md> <id…>`.
+The typical agent loop: write a proposal to a `.md` → call `review_markdown` →
+loop on `mode:"critical"` edits → on `mode:"done"`, apply/resolve the batch.
+
+`resolve_comments({ path, ids })` marks addressed comments or suggestions
+`resolved: true` (gloss keeps owning the JSON — the agent never hand-edits it).
+Resolved items fold under **Show resolved** and drop out of the next review's
+open set. The CLI twin is `gls resolve <file.md> <id…>`.
+
+`highlight_changes({ path, highlights })` lets the agent mark what it changed
+right after editing the file (typically before re-invoking `review_markdown`).
+Each highlight is a `{ quote, note }` — the exact text to mark plus a short
+explanation. Highlights are anchored by their quote at render time and painted
+distinctly from reviewer comments; the reviewer dismisses them when done with no
+resolve call needed.
 
 `npm run setup` already registers this for you (with the correct absolute path).
 To do it by hand instead, register it once, globally (available in every

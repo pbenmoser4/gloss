@@ -18,6 +18,7 @@ import {
   sliceContext,
 } from './anchoring'
 import {
+  fetchAgents,
   fetchComments,
   fetchEdits,
   fetchFile,
@@ -60,6 +61,8 @@ export default function App() {
   const [poppedOut, setPoppedOut] = useState(false) // notes editor is in a PiP window
   const [notesKey, setNotesKey] = useState(0) // bump to remount the main editor
   const [agentBacked, setAgentBacked] = useState(false) // MCP session → "send now"
+  const [agents, setAgents] = useState([]) // merged agent registry from .gloss/agents.yml
+  const [draftAgentId, setDraftAgentId] = useState(null) // agent selected in CommentComposer
   const [pendingCount, setPendingCount] = useState(0) // agent edits staged, not yet applied
   const panelRef = useRef(null) // right column, for pinning the notes editor
   const tabsRef = useRef(null) // the Comments/Notes tab bar (notes editor sits below it)
@@ -89,6 +92,7 @@ export default function App() {
   // Refs mirror the latest comments/notes/highlights so saves never use a stale closure.
   const commentsRef = useRef(comments)
   commentsRef.current = comments
+  const writeDocRef = useRef(null) // kept current below, after writeDoc is defined
   const notesRef = useRef(notes)
   notesRef.current = notes
   const highlightsRef = useRef(highlights)
@@ -142,6 +146,14 @@ export default function App() {
   useEffect(() => {
     fetchSession()
       .then((s) => setAgentBacked(!!s.agentBacked))
+      .catch(() => {})
+  }, [])
+
+  // Load the merged agent registry so the workflow picker and comment composer
+  // can show routing options and embed agentId/agentSpec on dispatched items.
+  useEffect(() => {
+    fetchAgents()
+      .then((r) => setAgents(r.agents || []))
       .catch(() => {})
   }, [])
 
@@ -441,6 +453,7 @@ export default function App() {
     }
     return saveComments(filePath, payload).catch((e) => flash('Save failed: ' + e.message))
   }
+  writeDocRef.current = writeDoc
 
   // In an agent-backed session the dispatch loop flips comment statuses
   // (queued → working → done) in the file, and the agent edits the .md itself.
@@ -488,8 +501,32 @@ export default function App() {
     pendingContentRef.current = null
     setPendingCount(0)
     reanchorRef.current = true
+    // Resolve workflow comments that were waiting for this apply
+    const cur = commentsRef.current
+    if (cur.some((c) => c.status === 'pending-apply')) {
+      const updated = cur.map((c) =>
+        c.status === 'pending-apply' ? { ...c, status: 'done', resolved: true } : c,
+      )
+      commentsRef.current = updated
+      setComments(updated)
+      writeDocRef.current({ comments: updated }) // write before the poll can overwrite
+    }
     setContent(next) // triggers the re-anchor pass below once it renders
   }, [])
+
+  // If a workflow finishes without editing the file (no pending content to apply),
+  // resolve its pending-apply comments immediately rather than leaving them stranded.
+  useEffect(() => {
+    if (pendingCount > 0) return
+    const cur = commentsRef.current
+    if (!cur.some((c) => c.status === 'pending-apply')) return
+    const updated = cur.map((c) =>
+      c.status === 'pending-apply' ? { ...c, status: 'done', resolved: true } : c,
+    )
+    commentsRef.current = updated
+    setComments(updated)
+    writeDoc({ comments: updated })
+  }, [pendingCount])
 
   // After applied content renders, re-anchor every open comment by its quoted
   // text. Exact unique match → new offsets; otherwise it's flagged orphaned and
@@ -559,11 +596,13 @@ export default function App() {
       resolved: false,
       createdAt: new Date().toISOString(),
     }
+    const agent = draftAgentId ? agents.find((a) => a.id === draftAgentId) : null
     const item =
       draft.kind === 'suggestion'
         ? { ...base, type: 'suggestion', proposed: value, context: draft.context }
-        : { ...base, body: value }
+        : { ...base, body: value, ...(agent && { agentId: agent.id, agentSpec: agent.spec }) }
     setDraft(null)
+    setDraftAgentId(null)
     setActiveId(item.id)
     snapshotUndo()
     persist([...comments, item])
@@ -1035,6 +1074,7 @@ export default function App() {
     if (sel) focusDocAt(sel.start, sel.end)
     else if (caret != null) focusDocAt(caret)
     else focusDoc()
+    const agent = wf.agentId ? agents.find((a) => a.id === wf.agentId) : null
     const comment = {
       id: crypto.randomUUID(),
       anchor: sel ? { start: sel.start, end: sel.end } : { start: 0, end: 0 },
@@ -1044,6 +1084,8 @@ export default function App() {
       body: wf.instruction,
       resolved: false,
       createdAt: new Date().toISOString(),
+      ...(wf.agentId && { agentId: wf.agentId }),
+      ...(agent && { agentSpec: agent.spec }),
     }
     setActiveId(comment.id)
     if (!agentBacked) {
@@ -1381,6 +1423,9 @@ export default function App() {
                 showResolved={showResolved}
                 contentVersion={content}
                 agentBacked={agentBacked}
+                agents={agents}
+                draftAgentId={draftAgentId}
+                onDraftAgentChange={setDraftAgentId}
                 queuePos={queuePos}
                 reattachId={reattachId}
                 editReady={pendingCount > 0}
@@ -1434,6 +1479,8 @@ export default function App() {
       {wfPicker && (
         <WorkflowPicker
           workflows={config.workflows}
+          agents={agents}
+          agentBacked={agentBacked}
           scopeLabel={
             wfPicker.selection
               ? `“${

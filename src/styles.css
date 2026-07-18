@@ -626,6 +626,51 @@ body {
   border-radius: 999px;
   white-space: nowrap;
 }
+/* Agent routing badges and composer selector */
+.wf-agent-badge {
+  margin-left: auto;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #0369a1;
+  background: rgba(3, 105, 161, 0.1);
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  white-space: nowrap;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.card-agent-tag {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #0369a1;
+  background: rgba(3, 105, 161, 0.1);
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.composer-agent-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.4rem 0 0.2rem;
+}
+.composer-agent-label {
+  font-size: 0.78rem;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.composer-agent-select {
+  font: inherit;
+  font-size: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.2rem 0.4rem;
+  background: var(--card-bg);
+  color: var(--fg);
+  flex: 1;
+  min-width: 0;
+}
+
 .card-quote.doc-scope {
   font-style: italic;
   color: var(--faint);

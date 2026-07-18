@@ -31,6 +31,8 @@ export const fetchSession = () => request('/api/session')
 // signal; the client falls back to periodic content polling if it never moves.
 export const fetchEdits = () => request('/api/edits')
 
+export const fetchAgents = () => request('/api/agents')
+
 // Version history (#4): session-scoped snapshots + selective revert.
 export const fetchHistory = (p) => request(`/api/history?path=${q(p)}`)
 export const fetchSnapshot = (p, id) => request(`/api/snapshot?path=${q(p)}&id=${q(id)}`)

@@ -1,0 +1,6 @@
+- id: data-verifier
+  name: Data Verifier
+  spec:
+    server: dbt
+    tool: query_metrics
+    type: mcp

@@ -25,6 +25,7 @@ export default function CommentCard({
   active,
   hovered,
   agentBacked,
+  agents = [],
   queue,
   editReady,
   reattaching,
@@ -41,6 +42,7 @@ export default function CommentCard({
   const status = c.status || 'saved'
   const queued = status === 'queued'
   const working = status === 'working'
+  const pendingApply = status === 'pending-apply'
   const orphaned = !!c.orphaned && !c.resolved
   const isSuggestion = c.type === 'suggestion'
   // A saved, open item can be "sent now" to the agent — suggestions included.
@@ -97,7 +99,7 @@ export default function CommentCard({
         hovered && 'hovered',
         c.resolved && 'resolved',
         isSuggestion && 'suggestion',
-        (queued || working) && 'queued',
+        (queued || working || pendingApply) && 'queued',
         orphaned && 'orphaned',
       ]
         .filter(Boolean)
@@ -114,6 +116,14 @@ export default function CommentCard({
         <span className="card-time">{relTime(c.createdAt)}</span>
         {c.editedAt && !c.resolved && <span className="card-time">· edited</span>}
         {c.workflow && <span className="card-wf-tag">⚡ {c.workflow}</span>}
+        {c.agentId && (() => {
+          const ag = agents.find((a) => a.id === c.agentId)
+          return (
+            <span className="card-agent-tag" title={ag?.name || c.agentId}>
+              → {ag?.name || c.agentId}
+            </span>
+          )
+        })()}
         {c.resolved && (
           <span className="card-resolved-tag">{c.applied ? 'Applied' : 'Resolved'}</span>
         )}
@@ -154,6 +164,9 @@ export default function CommentCard({
         <div className="queue-badge working">
           {editReady ? '✎ edit ready — apply updates above' : '⟳ working…'}
         </div>
+      )}
+      {pendingApply && (
+        <div className="queue-badge working">✎ edit ready — apply updates above</div>
       )}
       {queued && (
         <div className="queue-badge">

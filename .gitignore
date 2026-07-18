@@ -15,5 +15,9 @@ dist/
 .DS_Store
 *.log
 
+# per-project local agent registry (personal overrides, not for team sharing)
+.gloss/agents.local.yml
+.gloss/agents.local.json
+
 # design-doc review scratch (transient)
 docs/**/*.comments.json

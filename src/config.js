@@ -10,7 +10,10 @@ export const config = {
 
   // Agentic workflows, shown in the ⌘⇧K picker. Each is a named instruction the
   // agent applies to the current selection (or the whole document when nothing
-  // is selected). Add your own: { name, hint, instruction }.
+  // is selected). Add your own: { name, hint, instruction, agentId? }.
+  // agentId references an agent in the registry (.gloss/agents.yml or ~/.gloss/agents.yml);
+  // when set, the orchestrating harness routes this workflow to that agent instead of
+  // handling it inline.
   workflows: [
     {
       name: 'Concision pass',
@@ -18,6 +21,7 @@ export const config = {
       instruction:
         'Do a concision pass: tighten the prose, cut filler and redundancy, ' +
         'and keep the meaning and voice intact.',
+      agentId: 'data-verifier'
     },
   ],
 }

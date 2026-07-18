@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 // Command-palette-style picker for agentic workflows (⌘⇧K). Keyboard-first:
 // type to filter, ↑↓ to move, ↵ to run, Esc to close. Purely presentational —
 // App owns the captured selection and what "run" does.
-export default function WorkflowPicker({ workflows, scopeLabel, onRun, onClose }) {
+export default function WorkflowPicker({ workflows, agents = [], agentBacked = false, scopeLabel, onRun, onClose }) {
   const [filter, setFilter] = useState('')
   const [index, setIndex] = useState(0)
   const inputRef = useRef(null)
@@ -69,6 +69,14 @@ export default function WorkflowPicker({ workflows, scopeLabel, onRun, onClose }
             >
               <span className="wf-item-name">⚡ {w.name}</span>
               {w.hint && <span className="wf-item-hint">{w.hint}</span>}
+              {agentBacked && w.agentId && (() => {
+                const ag = agents.find((a) => a.id === w.agentId)
+                return ag ? (
+                  <span className="wf-agent-badge" title={ag.name}>
+                    {ag.spec?.type ?? 'agent'}
+                  </span>
+                ) : null
+              })()}
             </button>
           ))}
         </div>

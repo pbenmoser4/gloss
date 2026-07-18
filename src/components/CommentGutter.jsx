@@ -54,6 +54,9 @@ export default function CommentGutter({
   hoveredId,
   showResolved,
   agentBacked,
+  agents = [],
+  draftAgentId,
+  onDraftAgentChange,
   queuePos,
   reattachId,
   editReady,
@@ -185,6 +188,7 @@ export default function CommentGutter({
               active={c.id === activeId}
               hovered={c.id === hoveredId}
               agentBacked={agentBacked}
+              agents={agents}
               queue={queuePos?.get(c.id)}
               editReady={editReady}
               onActivate={onActivate}
@@ -218,6 +222,7 @@ export default function CommentGutter({
                     active={c.id === activeId}
                     hovered={c.id === hoveredId}
                     agentBacked={agentBacked}
+                    agents={agents}
                     queue={queuePos?.get(c.id)}
                     editReady={editReady}
                     reattaching={c.id === reattachId}
@@ -248,6 +253,7 @@ export default function CommentGutter({
             active={c.id === activeId}
             hovered={c.id === hoveredId}
             agentBacked={agentBacked}
+            agents={agents}
             queue={queuePos?.get(c.id)}
             editReady={editReady}
             onActivate={onActivate}
@@ -287,7 +293,15 @@ export default function CommentGutter({
           {draft.kind === 'suggestion' ? (
             <SuggestionComposer draft={draft} onSave={onSaveDraft} onCancel={onCancelDraft} />
           ) : (
-            <CommentComposer draft={draft} onSave={onSaveDraft} onCancel={onCancelDraft} />
+            <CommentComposer
+              draft={draft}
+              agents={agents}
+              agentBacked={agentBacked}
+              selectedAgentId={draftAgentId}
+              onAgentChange={onDraftAgentChange}
+              onSave={onSaveDraft}
+              onCancel={onCancelDraft}
+            />
           )}
         </div>
       )}

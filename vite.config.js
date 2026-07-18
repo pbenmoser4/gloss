@@ -137,6 +137,13 @@ function glossApi() {
             return json(res, 200, { agentBacked: AGENT_BACKED })
           }
 
+          if (url.pathname === '/api/agents' && req.method === 'GET') {
+            const { loadAgents, findProjectRoot } = await import('./lib/agents.js')
+            const projectRoot = await findProjectRoot(ROOT)
+            const agents = await loadAgents(projectRoot).catch(() => [])
+            return json(res, 200, { agents })
+          }
+
           if (url.pathname === '/api/edits' && req.method === 'GET') {
             let rev = 0
             if (EDITS_FILE) {

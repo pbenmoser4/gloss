@@ -14,6 +14,14 @@ import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { addHighlights, closeAllSessions, resolveComments, reviewMarkdown } from '../lib/review.js'
+import {
+  findProjectRoot,
+  loadAgents,
+  loadGlobalRegistry,
+  loadProjectRegistry,
+  writeGlobalRegistry,
+  writeProjectRegistry,
+} from '../lib/agents.js'
 
 async function main() {
   const mcp = new McpServer({ name: 'gloss', version: '0.1.0' })
@@ -87,6 +95,92 @@ async function main() {
     async ({ path: file, highlights }) => {
       const result = await addHighlights(file, highlights)
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
+    },
+  )
+
+  mcp.tool(
+    'list_agents',
+    [
+      'Return the merged agent registry available in this gloss session.',
+      'Sources (in priority order, last wins): built-ins → ~/.gloss/agents.yml → .gloss/agents.yml → .gloss/agents.local.yml.',
+      'Each entry has id, name, optional description, and a spec object whose `type` field is',
+      'one of: skill | mcp | cli | api | a2a.',
+      'Use the agentId and agentSpec fields returned by mode:"critical" to decide which sub-agent',
+      'to invoke for a given comment — agentSpec is self-contained and requires no extra lookup.',
+    ].join('\n'),
+    {},
+    async () => {
+      const projectRoot = await findProjectRoot(process.cwd())
+      const agents = await loadAgents(projectRoot).catch(() => [])
+      return { content: [{ type: 'text', text: JSON.stringify({ agents }, null, 2) }] }
+    },
+  )
+
+  mcp.tool(
+    'register_agent',
+    [
+      'Add or update an agent in the gloss agent registry.',
+      'scope "global"  → ~/.gloss/agents.yml  (personal, all projects)',
+      'scope "project" → .gloss/agents.yml    (git-tracked, shared with team)',
+      'scope "local"   → .gloss/agents.local.yml  (gitignored, per-project private)',
+      'spec.type must be one of: skill | mcp | cli | api | a2a',
+      'skill: { type:"skill", id:"namespace/skill-name" }',
+      'mcp:   { type:"mcp", server:"name", tool:"name", args?:{} }',
+      'cli:   { type:"cli", command:"script.sh", args?:[] }',
+      'api:   { type:"api", url:"...", method:"POST", headers?:{} }',
+      'a2a:   { type:"a2a", url:"..." }',
+    ].join('\n'),
+    {
+      id: z.string().describe('Unique agent identifier (used in workflow agentId and routing)'),
+      name: z.string().describe('Human-readable display name shown in the UI picker'),
+      description: z.string().optional().describe('What this agent does (shown as a hint)'),
+      spec: z
+        .object({ type: z.enum(['skill', 'mcp', 'cli', 'api', 'a2a']) })
+        .passthrough()
+        .describe('Invocation spec — shape depends on type (see tool description)'),
+      scope: z
+        .enum(['global', 'project', 'local'])
+        .default('global')
+        .describe('Which registry file to write to (default: global)'),
+    },
+    async ({ id, name, description, spec, scope = 'global' }) => {
+      const projectRoot = await findProjectRoot(process.cwd())
+      const current =
+        scope === 'global'
+          ? await loadGlobalRegistry()
+          : await loadProjectRegistry(projectRoot, scope === 'local')
+      const entry = { id, name, ...(description && { description }), spec }
+      const updated = [...current.filter((a) => a.id !== id), entry]
+      if (scope === 'global') await writeGlobalRegistry(updated)
+      else await writeProjectRegistry(projectRoot, updated, scope === 'local')
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ registered: id, scope }, null, 2) }],
+      }
+    },
+  )
+
+  mcp.tool(
+    'unregister_agent',
+    'Remove an agent from the specified registry tier. Does not affect other tiers.',
+    {
+      id: z.string().describe('Agent ID to remove'),
+      scope: z
+        .enum(['global', 'project', 'local'])
+        .default('global')
+        .describe('Which registry file to remove from (default: global)'),
+    },
+    async ({ id, scope = 'global' }) => {
+      const projectRoot = await findProjectRoot(process.cwd())
+      const current =
+        scope === 'global'
+          ? await loadGlobalRegistry()
+          : await loadProjectRegistry(projectRoot, scope === 'local')
+      const updated = current.filter((a) => a.id !== id)
+      if (scope === 'global') await writeGlobalRegistry(updated)
+      else await writeProjectRegistry(projectRoot, updated, scope === 'local')
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ unregistered: id, scope }, null, 2) }],
+      }
     },
   )
 

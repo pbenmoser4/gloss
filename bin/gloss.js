@@ -33,6 +33,7 @@ const argv = process.argv.slice(2)
 if (argv[0] === 'review') await runReview(argv.slice(1))
 else if (argv[0] === 'resolve') await runResolve(argv.slice(1))
 else if (argv[0] === 'list') await runList(argv.slice(1))
+else if (argv[0] === 'agent') await runAgent(argv.slice(1))
 else if (argv[0] === 'hook') await runHook(argv.slice(1))
 else if (argv[0] === 'setup') await runSetup()
 else await runBrowse(argv)
@@ -259,6 +260,135 @@ async function interactiveSessions({ listSessions, closeSession, formatRow }) {
     }
     stdin.on('keypress', onKey)
   })
+}
+
+// ---- gls agent list|add|remove ----------------------------------------------
+async function runAgent(args) {
+  const sub = args[0]
+  if (sub === 'list') await runAgentList(args.slice(1))
+  else if (sub === 'add') await runAgentAdd(args.slice(1))
+  else if (sub === 'remove') await runAgentRemove(args.slice(1))
+  else {
+    console.log('Usage:')
+    console.log('  gls agent list   [--global|--project|--local]  list available agents')
+    console.log('  gls agent add    --id=ID --name=NAME --type=TYPE [--spec=JSON] [--global|--project|--local]')
+    console.log('  gls agent remove <id> [--global|--project|--local]')
+    process.exit(0)
+  }
+}
+
+function parseScope(args) {
+  if (args.includes('--project')) return 'project'
+  if (args.includes('--local')) return 'local'
+  return 'global' // default
+}
+
+async function runAgentList(args) {
+  const json = args.includes('--json')
+  const scope = args.includes('--global') ? 'global'
+    : args.includes('--project') ? 'project'
+    : args.includes('--local') ? 'local'
+    : null // null = merged
+
+  const {
+    loadAgents,
+    loadGlobalRegistry,
+    loadProjectRegistry,
+    GLOBAL_DIR,
+  } = await import('../lib/agents.js')
+  const cwd = process.cwd()
+
+  let agents
+  if (scope === 'global') agents = await loadGlobalRegistry()
+  else if (scope === 'project') agents = await loadProjectRegistry(cwd, false)
+  else if (scope === 'local') agents = await loadProjectRegistry(cwd, true)
+  else agents = await loadAgents(cwd)
+
+  if (json) {
+    process.stdout.write(JSON.stringify(agents, null, 2) + '\n')
+    process.exit(0)
+  }
+
+  if (!agents.length) {
+    console.log('No agents registered.')
+    process.exit(0)
+  }
+
+  for (const a of agents) {
+    const type = a.spec?.type ?? '?'
+    const desc = a.description ? `  — ${a.description}` : ''
+    console.log(`  ${a.id}  [${type}]  ${a.name}${desc}`)
+  }
+  process.exit(0)
+}
+
+async function runAgentAdd(args) {
+  const scope = parseScope(args)
+  const flags = {}
+  for (let i = 0; i < args.length; i++) {
+    const m = args[i].match(/^--([^=]+)=(.*)$/)
+    if (m) flags[m[1]] = m[2]
+  }
+  if (!flags.id || !flags.name || !flags.type) {
+    console.error('gls agent add: --id, --name, and --type are required')
+    console.error('  gls agent add --id=ID --name=NAME --type=TYPE [--spec=JSON] [--description=DESC] [--global|--project|--local]')
+    process.exit(2)
+  }
+
+  let spec = { type: flags.type }
+  if (flags.spec) {
+    try { spec = { ...JSON.parse(flags.spec), type: flags.type } } catch {
+      console.error('gls agent add: --spec must be valid JSON')
+      process.exit(2)
+    }
+  }
+
+  const entry = {
+    id: flags.id,
+    name: flags.name,
+    ...(flags.description && { description: flags.description }),
+    spec,
+  }
+
+  const { loadGlobalRegistry, loadProjectRegistry, writeGlobalRegistry, writeProjectRegistry } =
+    await import('../lib/agents.js')
+  const cwd = process.cwd()
+  const current =
+    scope === 'global'
+      ? await loadGlobalRegistry()
+      : await loadProjectRegistry(cwd, scope === 'local')
+  const updated = [...current.filter((a) => a.id !== entry.id), entry]
+  if (scope === 'global') await writeGlobalRegistry(updated)
+  else await writeProjectRegistry(cwd, updated, scope === 'local')
+  console.log(`Registered agent "${entry.id}" in ${scope} registry.`)
+  process.exit(0)
+}
+
+async function runAgentRemove(args) {
+  const scope = parseScope(args)
+  const id = args.find((a) => !a.startsWith('-'))
+  if (!id) {
+    console.error('gls agent remove: missing <id>')
+    console.error('  gls agent remove <id> [--global|--project|--local]')
+    process.exit(2)
+  }
+
+  const { loadGlobalRegistry, loadProjectRegistry, writeGlobalRegistry, writeProjectRegistry } =
+    await import('../lib/agents.js')
+  const cwd = process.cwd()
+  const current =
+    scope === 'global'
+      ? await loadGlobalRegistry()
+      : await loadProjectRegistry(cwd, scope === 'local')
+  const updated = current.filter((a) => a.id !== id)
+  if (updated.length === current.length) {
+    console.error(`gls agent remove: agent "${id}" not found in ${scope} registry`)
+    process.exit(1)
+  }
+  if (scope === 'global') await writeGlobalRegistry(updated)
+  else await writeProjectRegistry(cwd, updated, scope === 'local')
+  console.log(`Removed agent "${id}" from ${scope} registry.`)
+  process.exit(0)
 }
 
 // ---- gls hook <stop|edit> ---------------------------------------------------

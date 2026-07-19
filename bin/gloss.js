@@ -2,6 +2,7 @@
 // gloss CLI (command: `gls`, with `gloss` kept as an alias).
 //
 //   gls [folder] [--port N] [--no-open]        browse & comment on every .md
+//   gls demo [--reset] [--no-open]             open the getting-started playground
 //   gls review <file.md> [--json] ...          block on a single-file review
 //   gls resolve <file.md> <id...> [--json]     mark comments resolved (agent-facing)
 //   gls list [--json]                          view / close open review sessions
@@ -20,6 +21,7 @@ import net from 'node:net'
 import {
   claimSession,
   editedFileFromPayload,
+  intentKeyFor,
   pickLiveSession,
   sessionsForEditedFile,
   upsertHook,
@@ -31,6 +33,7 @@ const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const argv = process.argv.slice(2)
 
 if (argv[0] === 'review') await runReview(argv.slice(1))
+else if (argv[0] === 'demo') await runDemo(argv.slice(1))
 else if (argv[0] === 'resolve') await runResolve(argv.slice(1))
 else if (argv[0] === 'list') await runList(argv.slice(1))
 else if (argv[0] === 'agent') await runAgent(argv.slice(1))
@@ -102,6 +105,48 @@ function printSummary(r) {
 // line, and printSummary would hit the temporal dead zone.
 function truncate(s, n) {
   return s.length > n ? s.slice(0, n - 1) + '…' : s
+}
+
+// ---- gls demo ---------------------------------------------------------------
+// Open the getting-started playground: a verbose guided doc that doubles as a
+// test bed. State (doc edits, comments, history) persists across runs so an
+// experiment survives a relaunch; --reset restores the pristine template and
+// seeded comments. See lib/demo.js.
+async function runDemo(args) {
+  let open = true
+  let reset = false
+  for (const a of args) {
+    if (a === '--reset') reset = true
+    else if (a === '--no-open') open = false
+    else if (a === '-h' || a === '--help') {
+      console.log('Usage: gls demo [--reset] [--no-open]')
+      console.log('  --reset   restore the playground to its pristine seeded state first')
+      process.exit(0)
+    }
+  }
+
+  const { ensurePlayground, resetPlayground } = await import('../lib/demo.js')
+  const p = reset ? await resetPlayground(appRoot) : await ensurePlayground(appRoot)
+  if (reset) console.error('\n  playground reset to its pristine seeded state')
+  else if (p.created) console.error('\n  playground created from template')
+
+  const { reviewMarkdown } = await import('../lib/review.js')
+  let result
+  try {
+    result = await reviewMarkdown(p.doc, {
+      open,
+      onStart: ({ url }) => {
+        console.error(`\n  gls → ${url}`)
+        console.error('  playground open — click "Done reviewing" or close the tab when finished…')
+        console.error('  (start over anytime with: gls demo --reset)\n')
+      },
+    })
+  } catch (e) {
+    console.error('gls demo: ' + (e?.message || e))
+    process.exit(1)
+  }
+  printSummary(result)
+  process.exit(0)
 }
 
 // ---- gls resolve <file> <id...> ---------------------------------------------
@@ -396,6 +441,7 @@ async function runHook(args) {
   if (args[0] === 'stop') return runStopHook()
   if (args[0] === 'edit') return runEditHook()
   if (args[0] === 'claim') return runClaimHook()
+  if (args[0] === 'intent') return runIntentHook()
   process.exit(0)
 }
 
@@ -497,6 +543,33 @@ async function runEditHook() {
     }
     for (const s of sessions) {
       bumpEdits(s.id)
+    }
+  }
+  process.exit(0)
+}
+
+// PreToolUse (mcp__gloss__review_markdown) hook: drop an intent file BEFORE the
+// blocking review call starts, carrying this turn's session_id and the file
+// path. The MCP server reads it when creating the session blob, so the blob is
+// claimed from birth — closing the whole-review window during which the
+// PostToolUse claim below can't have fired yet and the Stop hook's cwd fallback
+// could cross-fire on an unrelated Claude session in the same directory.
+async function runIntentHook() {
+  const data = await readHookPayload()
+  const raw = data?.tool_input?.path
+  const sessionId = data.session_id
+  if (raw && sessionId) {
+    const cwd = data.cwd || process.cwd()
+    const file = path.resolve(cwd, raw)
+    try {
+      fs.mkdirSync(SESSIONS_DIR, { recursive: true })
+      fs.writeFileSync(
+        path.join(SESSIONS_DIR, intentKeyFor(file)),
+        JSON.stringify({ sessionId, file, cwd, ts: Date.now() }) + '\n',
+        'utf8',
+      )
+    } catch {
+      /* best-effort — the PostToolUse claim still covers the degraded path */
     }
   }
   process.exit(0)
@@ -612,7 +685,7 @@ async function runSetup() {
   console.log('\ngloss setup:')
   for (const c of changes) console.log('  ✓ ' + c)
   for (const w of warn) console.log('  ! ' + w)
-  console.log('\nTry it:  gls review samples/welcome.md\n')
+  console.log('\nTry it:  gls demo   (or: gls review samples/welcome.md)\n')
   process.exit(warn.length ? 1 : 0)
 }
 
@@ -644,6 +717,13 @@ function installHooks() {
       matcher: 'mcp__gloss__review_markdown',
       name: 'PostToolUse(claim)',
     },
+    {
+      event: 'PreToolUse',
+      command: `node ${bin} hook intent`,
+      marker: 'gloss.js hook intent',
+      matcher: 'mcp__gloss__review_markdown',
+      name: 'PreToolUse(intent)',
+    },
   ]
 
   const added = []
@@ -673,6 +753,7 @@ async function runBrowse(args) {
     else if (a === '-h' || a === '--help') {
       console.log('Usage:')
       console.log('  gls [folder] [--port N] [--no-open]      browse & comment')
+      console.log('  gls demo [--reset] [--no-open]           getting-started playground')
       console.log('  gls review <file.md> [--json] [--no-open] [--timeout MS]')
       console.log('  gls resolve <file.md> <id...> [--json]   mark comments resolved')
       console.log('  gls list [--json]                        view / close open sessions')

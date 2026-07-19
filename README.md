@@ -75,6 +75,25 @@ gls review samples/welcome.md
 navigation, the notes pad, pop-out notes, and the review loop by having you try
 each one right in the UI.
 
+### `gls demo` — the resettable playground
+
+For a longer, *editable* tour — and a repeatable test bed for hacking on gloss
+itself — open the playground:
+
+```bash
+gls demo            # open (state persists across runs)
+gls demo --reset    # start over from the pristine template
+```
+
+It's a verbose guided document (`samples/playground/`) with a section per
+feature: comments, keyboard navigation, notes, suggest mode, workflows, version
+history, agent review, and a kitchen sink of markdown edge cases. It ships with
+a seeded comment and three seeded suggestions (a replacement, a deletion, an
+insertion) so accept/reject/resolve flows are testable immediately. `--reset`
+restores the document, the seeded comments, and the version history byte for
+byte, so every run starts from the exact same experience. The pristine
+templates are committed; the working copies are gitignored.
+
 Launch on a folder (defaults to the current directory):
 
 ```bash

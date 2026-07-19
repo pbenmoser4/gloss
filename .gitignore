@@ -21,3 +21,8 @@ dist/
 
 # design-doc review scratch (transient)
 docs/**/*.comments.json
+
+# demo playground working state (pristine templates are committed; reset via `gls demo --reset`)
+samples/playground/getting-started.md
+samples/playground/getting-started.comments.json
+samples/playground/.gloss/

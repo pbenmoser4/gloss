@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "file": "",
+  "notes": "",
+  "comments": [
+    {
+      "id": "seed-comment",
+      "quote": "the quiet consensus of the harbor",
+      "body": "This comment shipped with the playground. Click the highlight to jump here, then try resolving me — `gls demo --reset` brings me back.",
+      "anchor": { "start": 0, "end": 0 },
+      "resolved": false,
+      "createdAt": "2026-07-18T00:00:00Z"
+    },
+    {
+      "id": "seed-sugg-replace",
+      "type": "suggestion",
+      "quote": "interim findings",
+      "proposed": "final report",
+      "anchor": { "start": 0, "end": 0 },
+      "context": { "before": "will publish the ", "after": " before the autumn" },
+      "resolved": false,
+      "createdAt": "2026-07-18T00:00:01Z"
+    },
+    {
+      "id": "seed-sugg-delete",
+      "type": "suggestion",
+      "quote": "roughly ",
+      "proposed": "",
+      "anchor": { "start": 0, "end": 0 },
+      "context": { "before": "contains ", "after": "four hundred" },
+      "resolved": false,
+      "createdAt": "2026-07-18T00:00:02Z"
+    },
+    {
+      "id": "seed-sugg-insert",
+      "type": "suggestion",
+      "quote": "",
+      "proposed": "carefully ",
+      "anchor": { "start": 0, "end": 0 },
+      "context": { "before": "entry is ", "after": "checked against" },
+      "resolved": false,
+      "createdAt": "2026-07-18T00:00:03Z"
+    }
+  ]
+}

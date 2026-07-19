@@ -139,6 +139,35 @@ export function reanchorSuggestion(c, fullText) {
   return { orphan: true }
 }
 
+// Apply a suggestion to raw document text — the write-side twin of
+// reanchorSuggestion, sharing its never-guess matching. Locates the quote (or,
+// for an insertion, the before/after junction) in `text` and splices in the
+// proposal. Works on the RAW markdown even though quote/context came from the
+// rendered text: for plain prose the two are identical, and soft line wraps
+// carry the same newlines in both. A span that crosses inline formatting won't
+// match verbatim and fails loud with { error } — never a guessed splice.
+export function applySuggestionToText(text, c) {
+  const quote = c.quote || ''
+  const proposed = c.proposed || ''
+  const before = c.context?.before || ''
+  const after = c.context?.after || ''
+
+  if (!quote) {
+    const hit = tolerantContextIndexOf(text, before, '', after)
+    if (!hit) return { error: 'could not locate the insertion point in the source text' }
+    const at = hit.index + hit.lb
+    return { text: text.slice(0, at) + proposed + text.slice(at) }
+  }
+
+  let start = uniqueIndexOf(text, quote)
+  if (start < 0) {
+    const hit = tolerantContextIndexOf(text, before, quote, after)
+    if (!hit) return { error: 'could not locate the quoted text in the source text' }
+    start = hit.index + hit.lb
+  }
+  return { text: text.slice(0, start) + proposed + text.slice(start + quote.length) }
+}
+
 // Fold open suggestions whose ranges overlap (or touch) into a single suggestion
 // spanning their union — so three overlapping deletions on "for", "this", and
 // "for this" become one "for this" deletion. The merged `proposed` is the

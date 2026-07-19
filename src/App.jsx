@@ -27,6 +27,7 @@ import {
   fetchSession,
   fetchSnapshot,
   markDone,
+  postApply,
   postRevert,
   saveComments,
 } from './api'
@@ -984,7 +985,41 @@ export default function App() {
   const clearHighlights = () => persistHighlights([])
   const resolveComment = (c) => {
     if (reattachId === c.id) setReattachId(null)
-    persist(comments.map((x) => (x.id === c.id ? { ...x, resolved: !x.resolved } : x)))
+    persist(
+      comments.map((x) => {
+        if (x.id !== c.id) return x
+        if (!x.resolved) return { ...x, resolved: true }
+        // Reopening clears how it was closed; an applied suggestion whose text
+        // still shows the proposal will simply auto-resolve again on re-anchor.
+        const { rejected, applied, ...rest } = x
+        return { ...rest, resolved: false }
+      }),
+    )
+  }
+
+  // Accept a suggestion: the server splices the proposal into the source .md
+  // (never-guess matching, snapshotted for revert) and returns the new text,
+  // which rides the normal apply → re-anchor pipeline. The accepted card is
+  // marked applied up front so the re-anchor pass can't orphan it.
+  const acceptSuggestion = async (c) => {
+    try {
+      const r = await postApply(filePath, c)
+      persist(
+        comments.map((x) => (x.id === c.id ? { ...x, resolved: true, applied: true } : x)),
+      )
+      pendingContentRef.current = r.content
+      applyUpdates()
+      flash('✓ Suggestion applied')
+    } catch (e) {
+      flash('Accept failed: ' + (e?.message || e))
+    }
+  }
+
+  const rejectSuggestion = (c) => {
+    if (reattachId === c.id) setReattachId(null)
+    persist(
+      comments.map((x) => (x.id === c.id ? { ...x, resolved: true, rejected: true } : x)),
+    )
   }
   const deleteComment = (c) => {
     if (reattachId === c.id) setReattachId(null)
@@ -1436,6 +1471,8 @@ export default function App() {
                 onActivate={activateComment}
                 onHover={setHoveredId}
                 onResolve={resolveComment}
+                onAccept={acceptSuggestion}
+                onReject={rejectSuggestion}
                 onDelete={deleteComment}
                 onSetStatus={setCommentStatus}
                 onEdit={editComment}

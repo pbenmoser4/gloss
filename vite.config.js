@@ -199,6 +199,38 @@ function glossApi() {
             return json(res, 200, result)
           }
 
+          // Apply an accepted suggestion to the source .md. The quote/context
+          // matching is the same never-guess logic re-anchoring uses; a span
+          // that can't be located verbatim errors rather than guessing. The
+          // pre-apply state is snapshotted so the accept is revertable through
+          // the normal history/changes flow.
+          if (url.pathname === '/api/apply' && req.method === 'POST') {
+            if (!filePath) return json(res, 400, { error: 'missing ?path' })
+            const { comment } = JSON.parse(await readBody(req))
+            const { applySuggestionToText } = await import('./src/reanchor.js')
+            const original = await fs.readFile(filePath, 'utf8')
+            const result = applySuggestionToText(original, comment || {})
+            if (result.error) return json(res, 409, { error: result.error })
+            const { snapshotDoc } = await import('./lib/history.js')
+            await snapshotDoc(filePath, 'pre-accept').catch(() => {})
+            const tmp = `${filePath}.tmp`
+            await fs.writeFile(tmp, result.text, 'utf8')
+            await fs.rename(tmp, filePath)
+            await snapshotDoc(filePath, 'accept').catch(() => {})
+            // Bump the edits counter so any other open tab stages the reload
+            // through the normal pipeline (same as /api/revert).
+            if (EDITS_FILE) {
+              let rev = 0
+              try {
+                rev = parseInt(await fs.readFile(EDITS_FILE, 'utf8'), 10) || 0
+              } catch {
+                /* no edits yet */
+              }
+              await fs.writeFile(EDITS_FILE, String(rev + 1), 'utf8').catch(() => {})
+            }
+            return json(res, 200, { ok: true, content: result.text })
+          }
+
           if (url.pathname === '/api/comments' && req.method === 'GET') {
             const cp = commentsPathFor(filePath)
             let data = { version: 1, file: path.basename(filePath), comments: [] }

@@ -64,6 +64,8 @@ export default function CommentGutter({
   onActivate,
   onHover,
   onResolve,
+  onAccept,
+  onReject,
   onDelete,
   onSetStatus,
   onEdit,
@@ -194,6 +196,8 @@ export default function CommentGutter({
               onActivate={onActivate}
               onHover={onHover}
               onResolve={onResolve}
+              onAccept={onAccept}
+              onReject={onReject}
               onDelete={onDelete}
               onSetStatus={onSetStatus}
               onEdit={onEdit}
@@ -229,6 +233,8 @@ export default function CommentGutter({
                     onActivate={onActivate}
                     onHover={onHover}
                     onResolve={onResolve}
+                    onAccept={onAccept}
+                    onReject={onReject}
                     onDelete={onDelete}
                     onSetStatus={onSetStatus}
                     onEdit={onEdit}
@@ -259,6 +265,8 @@ export default function CommentGutter({
             onActivate={onActivate}
             onHover={onHover}
             onResolve={onResolve}
+            onAccept={onAccept}
+            onReject={onReject}
             onDelete={onDelete}
             onSetStatus={onSetStatus}
             onEdit={onEdit}

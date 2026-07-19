@@ -32,6 +32,8 @@ export default function CommentCard({
   onActivate,
   onHover,
   onResolve,
+  onAccept,
+  onReject,
   onDelete,
   onSetStatus,
   onEdit,
@@ -125,7 +127,9 @@ export default function CommentCard({
           )
         })()}
         {c.resolved && (
-          <span className="card-resolved-tag">{c.applied ? 'Applied' : 'Resolved'}</span>
+          <span className="card-resolved-tag">
+            {c.applied ? 'Applied' : c.rejected ? 'Rejected' : 'Resolved'}
+          </span>
         )}
         {orphaned && <span className="card-orphan-tag">Unanchored</span>}
       </div>
@@ -244,15 +248,41 @@ export default function CommentCard({
               Edit
             </button>
           )}
-          <button
-            className="card-action"
-            onClick={(e) => {
-              e.stopPropagation()
-              onResolve(c)
-            }}
-          >
-            {c.resolved ? 'Reopen' : 'Resolve'}
-          </button>
+          {isSuggestion && sendable && !orphaned && onAccept && (
+            <button
+              className="card-action accept"
+              title="Apply this suggestion to the document"
+              onClick={(e) => {
+                e.stopPropagation()
+                onAccept(c)
+              }}
+            >
+              ✓ Accept
+            </button>
+          )}
+          {isSuggestion && sendable && onReject && (
+            <button
+              className="card-action danger"
+              title="Dismiss this suggestion without applying it"
+              onClick={(e) => {
+                e.stopPropagation()
+                onReject(c)
+              }}
+            >
+              ✕ Reject
+            </button>
+          )}
+          {(!isSuggestion || c.resolved || !sendable) && (
+            <button
+              className="card-action"
+              onClick={(e) => {
+                e.stopPropagation()
+                onResolve(c)
+              }}
+            >
+              {c.resolved ? 'Reopen' : 'Resolve'}
+            </button>
+          )}
           <button
             className="card-action danger"
             onClick={(e) => {

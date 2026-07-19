@@ -33,6 +33,15 @@ export const fetchEdits = () => request('/api/edits')
 
 export const fetchAgents = () => request('/api/agents')
 
+// Accept a suggestion: splice its proposal into the source .md server-side.
+// Returns { content } — the new file text — so the caller can apply it locally.
+export const postApply = (p, comment) =>
+  request(`/api/apply?path=${q(p)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ comment }),
+  })
+
 // Version history (#4): session-scoped snapshots + selective revert.
 export const fetchHistory = (p) => request(`/api/history?path=${q(p)}`)
 export const fetchSnapshot = (p, id) => request(`/api/snapshot?path=${q(p)}&id=${q(id)}`)

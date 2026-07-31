@@ -205,7 +205,11 @@ export default function App() {
       setAgentHl((prev) => (prev.length ? [] : prev))
       return
     }
-    const full = docEl.textContent || ''
+    // Use the marker-excluded flattened text — the same basis rangeFromOffsets
+    // paints against. Raw textContent includes inline suggestion-marker text
+    // (.gloss-sugg-ins), so locating against it drifts every highlight after a
+    // marker by that marker's length (issue #44).
+    const full = flattenText(docEl)
     setAgentHl(highlights.map((h) => ({ ...h, anchor: locateUnique(full, h.quote) })))
   }, [content, highlights, loading])
 

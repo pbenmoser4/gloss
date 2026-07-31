@@ -36,6 +36,7 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "^4.3.1"
+    "@vitejs/plugin-react": "^4.3.1",
+    "jsdom": "^29.1.1"
   }
 }

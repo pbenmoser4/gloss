@@ -10,6 +10,7 @@ import {
   applySuggestionMarkers,
   flattenText,
   getCaretOffset,
+  getOffsetWithin,
   getSelectionOffsets,
   offsetFromPoint,
   rangeFromOffsets,
@@ -73,6 +74,11 @@ export default function App() {
   const reanchorRef = useRef(false) // re-anchor on the next content render
   const queueAfterApplyRef = useRef(null) // comment id to queue once pending is applied
   const typingRef = useRef(null) // the suggestion currently being typed inline, or null
+  // Where the caret belongs for the current pure-deletion burst: the active edge
+  // of the struck range. Backspace eats left (start), forward-Delete eats right
+  // (end), a cut/selection-delete keeps the caret at the selection's focus. null
+  // falls back to anchor.start. Insertions ignore this (the marker owns the caret).
+  const typingCaretRef = useRef(null)
   const suggestTimer = useRef(null) // debounce for persisting an in-progress typed suggestion
   const [draft, setDraft] = useState(null)
   const [reattachId, setReattachId] = useState(null) // orphaned comment awaiting a new anchor
@@ -252,10 +258,14 @@ export default function App() {
     if (!el) return
     el.addEventListener('beforeinput', onDocBeforeInput)
     el.addEventListener('keydown', onDocKeyDown)
+    el.addEventListener('cut', onDocCut)
+    el.addEventListener('paste', onDocPaste)
     el.addEventListener('blur', commitTyping)
     return () => {
       el.removeEventListener('beforeinput', onDocBeforeInput)
       el.removeEventListener('keydown', onDocKeyDown)
+      el.removeEventListener('cut', onDocCut)
+      el.removeEventListener('paste', onDocPaste)
       el.removeEventListener('blur', commitTyping)
     }
   }, [content, changesView])
@@ -694,6 +704,7 @@ export default function App() {
     const t = typingRef.current
     if (!t) return
     typingRef.current = null
+    typingCaretRef.current = null
     clearTimeout(suggestTimer.current)
     if (!t.quote && !t.proposed) return removeSuggestionById(t.id)
     // Fold this suggestion into any it overlaps. The merged card keeps the newest
@@ -721,13 +732,94 @@ export default function App() {
     const doc = docRef.current
     if (!doc) return
     const node = doc.querySelector(`.gloss-sugg-ins[data-sugg-id="${t.id}"]`)?.firstChild
-    if (!node) return setCaret(t.proposed ? t.anchor.end : t.anchor.start)
+    if (!node) return setCaret(t.proposed ? t.anchor.end : (typingCaretRef.current ?? t.anchor.start))
     const r = document.createRange()
     r.setStart(node, node.length)
     r.collapse(true)
     const sel = window.getSelection()
     sel.removeAllRanges()
     sel.addRange(r)
+  }
+
+  // The flattened-text span a beforeinput event targets. The browser sizes this
+  // range for us — a word for ⌥⌫, a line for ⌘⌫, the selection for cut — and
+  // picks the correct side for forward vs backward delete. getOffsetWithin skips
+  // marker text, so the offsets line up with the rest of our anchoring.
+  const targetRange = (e, doc) => {
+    const ranges = typeof e.getTargetRanges === 'function' ? e.getTargetRanges() : []
+    if (!ranges.length) return null
+    const r = ranges[0]
+    let start = getOffsetWithin(doc, r.startContainer, r.startOffset)
+    let end = getOffsetWithin(doc, r.endContainer, r.endOffset)
+    if (start > end) [start, end] = [end, start]
+    return { start, end }
+  }
+
+  // Build a suggestion for [start,end) in the flattened text: `quote` is the text
+  // being deleted/replaced, `proposed` the text being added. Shared by every
+  // authoring path so they produce identical shapes.
+  const makeSuggestion = (full, start, end, quote, proposed) => ({
+    id: crypto.randomUUID(),
+    type: 'suggestion',
+    anchor: { start, end },
+    quote,
+    proposed,
+    context: sliceContext(full, start, end),
+    resolved: false,
+    createdAt: new Date().toISOString(),
+  })
+
+  // Commit any in-progress typing burst, then register `s` as its own
+  // undo-atomic action. Shared by beforeinput, cut, and paste.
+  const registerSuggestion = (s) => {
+    if (typingRef.current) commitTyping()
+    snapshotUndo() // one undo entry per authoring action — ⌘Z removes it whole
+    typingRef.current = s
+    setTab('comments')
+    setActiveId(s.id)
+    // Merge on creation: a delete/replace over existing suggestion cards folds
+    // them in rather than stacking duplicates.
+    upsertSuggestion(s, { merge: true })
+  }
+
+  // Cut and paste fire their own events, not beforeinput, so suggesting mode
+  // intercepts them here. ⌘X marks the selection as a deletion suggestion and
+  // (since we cancel the native cut) copies it to the clipboard itself; ⌘V
+  // inserts the clipboard text as an insertion suggestion, replacing any
+  // selection. Both use plain text so no markup leaks into the markdown.
+  const onDocCut = (e) => {
+    if (changesView) return
+    const doc = docRef.current
+    if (!doc) return
+    const sel = getSelectionOffsets(doc)
+    if (!sel) return // nothing selected — let the browser handle an empty cut
+    e.preventDefault()
+    const full = flattenText(doc)
+    const text = full.slice(sel.start, sel.end)
+    e.clipboardData?.setData('text/plain', text)
+    // Keep the caret at the selection's focus, not forced to the struck run's
+    // left edge — cut shouldn't teleport the caret to the start of the highlight.
+    const so = window.getSelection()
+    const focus =
+      so?.focusNode && doc.contains(so.focusNode) ? getOffsetWithin(doc, so.focusNode, so.focusOffset) : sel.end
+    registerSuggestion(makeSuggestion(full, sel.start, sel.end, text, ''))
+    typingCaretRef.current = focus
+  }
+  const onDocPaste = (e) => {
+    if (changesView) return
+    const doc = docRef.current
+    if (!doc) return
+    e.preventDefault()
+    const text = e.clipboardData?.getData('text/plain') || ''
+    if (!text) return
+    const full = flattenText(doc)
+    const sel = getSelectionOffsets(doc)
+    if (sel) registerSuggestion(makeSuggestion(full, sel.start, sel.end, full.slice(sel.start, sel.end), text))
+    else {
+      const caret = getCaretOffset(doc)
+      if (caret == null) return
+      registerSuggestion(makeSuggestion(full, caret, caret, '', text))
+    }
   }
 
   const onDocKeyDown = (e) => {
@@ -766,6 +858,12 @@ export default function App() {
               : ''
     const full = flattenText(doc)
 
+    // Word/line deletes (⌥⌫, ⌘⌫) are discrete edits, not the char-by-char growth
+    // the typing burst below handles — commit any burst in progress so they
+    // register as their own suggestion sized to their range.
+    const isBulkDelete = isDelete && (type.includes('Word') || type.includes('Line'))
+    if (typingRef.current && isBulkDelete) commitTyping()
+
     // Extend the suggestion already being typed — but only if the caret is
     // still AT the burst. Arrow keys move the caret without ending the burst
     // (only clicks and range selections commit), so without this check a
@@ -781,7 +879,12 @@ export default function App() {
       const atBurst = t.proposed
         ? inMarker // typing burst: the caret lives inside the inline marker
         : caretNow === t.anchor.start || caretNow === t.anchor.end
-      if (!atBurst) {
+      // Forward-delete at the tail of an insertion eats the document character
+      // AFTER the insertion, not the insertion's own last char — commit the
+      // burst and fall through to a fresh forward deletion at the caret. (A
+      // Backspace here still shrinks the insertion, below.)
+      const fwdPastInsertion = isDelete && type.endsWith('Forward') && !!t.proposed
+      if (!atBurst || fwdPastInsertion) {
         commitTyping()
       } else {
         if (isInsert && data) {
@@ -802,6 +905,7 @@ export default function App() {
               : { start: t.anchor.start - 1, end: t.anchor.end }
             t.quote = full.slice(t.anchor.start, t.anchor.end)
             t.context = sliceContext(full, t.anchor.start, t.anchor.end)
+            typingCaretRef.current = fwd ? t.anchor.end : t.anchor.start // ride the moving edge
             upsertSuggestion({ ...t }, { merge: true })
           } else {
             // An insertion backspaced away to nothing → cancel it.
@@ -818,35 +922,36 @@ export default function App() {
     // Start a fresh suggestion from the current selection or caret.
     const range = getSelectionOffsets(doc)
     let s = null
-    const mk = (start, end, quote, proposed) => ({
-      id: crypto.randomUUID(),
-      type: 'suggestion',
-      anchor: { start, end },
-      quote,
-      proposed,
-      context: sliceContext(full, start, end),
-      resolved: false,
-      createdAt: new Date().toISOString(),
-    })
+    let caretTarget = null // non-null overrides the default (anchor.start) caret rest
+    const mk = (start, end, quote, proposed) => makeSuggestion(full, start, end, quote, proposed)
     if (range) {
       if (isDelete) s = mk(range.start, range.end, range.quote, '')
       else if (isInsert && data) s = mk(range.start, range.end, range.quote, data)
-    } else {
+    } else if (isDelete) {
+      // Collapsed caret: size the deletion to the browser's target range, which
+      // already spans the right word/line for ⌥⌫ / ⌘⌫ and picks the correct side
+      // for forward (DEL) vs backward (Backspace). Fall back to a single char.
+      const tr = targetRange(e, doc)
+      let start, end
+      if (tr && tr.start !== tr.end) {
+        ;({ start, end } = tr)
+      } else {
+        const caret = getCaretOffset(doc)
+        if (caret == null) return
+        if (type.endsWith('Forward') && caret < full.length) [start, end] = [caret, caret + 1]
+        else if (!type.endsWith('Forward') && caret > 0) [start, end] = [caret - 1, caret]
+        else return
+      }
+      s = mk(start, end, full.slice(start, end), '')
+      if (type.endsWith('Forward')) caretTarget = end // forward delete rides the right edge
+    } else if (isInsert && data) {
       const caret = getCaretOffset(doc)
       if (caret == null) return
-      if (isInsert && data) s = mk(caret, caret, '', data)
-      else if (type === 'deleteContentForward' && caret < full.length)
-        s = mk(caret, caret + 1, full.slice(caret, caret + 1), '')
-      else if (isDelete && caret > 0) s = mk(caret - 1, caret, full.slice(caret - 1, caret), '')
+      s = mk(caret, caret, '', data)
     }
     if (!s) return
-    snapshotUndo() // one undo entry per authoring burst — ⌘Z removes it whole
-    typingRef.current = s
-    setTab('comments')
-    setActiveId(s.id)
-    // Merge on creation too: a sweep-selection delete over existing suggestion
-    // cards replaces them right away instead of stacking a duplicate card.
-    upsertSuggestion(s, { merge: true })
+    registerSuggestion(s)
+    typingCaretRef.current = caretTarget
   }
 
   // Notes autosave (debounced) — coalesces keystrokes into one write.
